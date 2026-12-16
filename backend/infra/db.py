@@ -29,9 +29,13 @@ def init_app(app) -> None:
     db.init_app(app)
 
     with app.app_context():
+        # 连接级 PRAGMA 必须在第一条连接建立前注册：create_all() 会先从连接池
+        # 取第一条连接。若此时监听器还没挂上，这条连接的外键检查是关闭的，
+        # 而之后新建的连接（例如任务 worker 线程）是开启的——两条连接行为
+        # 不一致，会让外键顺序问题在测试中潜伏、到真实任务里才暴露。
+        _register_pragmas(db.engine)
         db.create_all()
         _apply_pragmas()
-        _register_pragmas(db.engine)
 
 
 def _apply_pragmas() -> None:
