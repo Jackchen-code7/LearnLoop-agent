@@ -113,6 +113,7 @@ def write_items(entries) -> dict:
     try:
         existing = _existing_provenances([r["provenance"] for r in unique])
         item_ids: list = []
+        pending: list = []
         now = utcnow()
         for row in unique:
             if row["provenance"] in existing:
@@ -127,6 +128,13 @@ def write_items(entries) -> dict:
                 created_at=now,
             )
             db.session.add(item)
+            pending.append((item, row))
+        # 两张表只有外键列、没有 relationship()，SQLAlchemy 的 unit-of-work
+        # 不会根据外键推断 INSERT 顺序，可能先发 embedding 的 INSERT；
+        # 在 PRAGMA foreign_keys=ON 的连接上（任务 worker 线程的新连接）
+        # 这会触发外键失败。显式 flush 固定顺序：先条目，后向量。
+        db.session.flush()
+        for item, row in pending:
             db.session.add(KbEmbedding(
                 id=new_id(),
                 item_id=item.id,

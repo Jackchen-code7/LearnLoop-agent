@@ -551,3 +551,65 @@ def test_http_endpoints(app, client, stub_encoder, qa_module, monkeypatch):
     assert r.get_json()["data"] == {"indexed": 3, "dim": _DIM}
     r = client.post("/api/plugins/kb.entry/reindex", json={"force": "yes"})
     assert r.status_code == 400 and r.get_json()["code"] == "KB_ENTRY_BAD_PARAMS"
+
+
+# ---------------------------------------------------------------------------
+# 10. 回归：外键开启的连接上，写入必须按“条目 → 向量”的顺序 INSERT
+# ---------------------------------------------------------------------------
+def test_foreign_keys_on_and_parent_inserted_before_child(app, stub_encoder):
+    """两张表只有外键列、没有 relationship()，SQLAlchemy 不会按外键推断 INSERT 顺序。
+
+    回归场景：worker 线程拿到的是新建的、PRAGMA foreign_keys=ON 的连接；
+    如果先 INSERT plg_kb_store_embedding 再 INSERT plg_kb_store_item，
+    真实任务里会直接外键失败。主线程第一条连接也必须启用外键。
+    """
+    import threading
+
+    from core.host import db
+    from sqlalchemy import event, text
+
+    with app.app_context():
+        # 主线程第一条连接（create_all 建立的那条）也必须外键检查开启
+        assert int(db.session.execute(text("PRAGMA foreign_keys")).scalar() or 0) == 1
+        engine = db.engine
+
+    statements: list = []
+
+    def _capture(conn, cursor, statement, parameters, context, executemany):  # noqa: ANN001
+        low = statement.lower().strip()
+        if low.startswith("insert into plg_kb_store"):
+            statements.append(low)
+
+    event.listen(engine, "before_cursor_execute", _capture)
+    result: dict = {}
+    errors: list = []
+
+    def worker() -> None:
+        try:
+            with app.app_context():
+                result["fk"] = int(db.session.execute(text("PRAGMA foreign_keys")).scalar() or 0)
+                result["res"] = _run(
+                    "kb_ingest_chunks", material_ref="mat-thread",
+                    source_type="document",
+                    chunks=[{"text": "苹果 线程写入", "provenance": "mat-thread#page=1"}],
+                )
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    try:
+        thread = threading.Thread(target=worker, name="kb-worker-test")
+        thread.start()
+        thread.join(timeout=30)
+        assert not thread.is_alive(), "worker 线程写入超时"
+    finally:
+        event.remove(engine, "before_cursor_execute", _capture)
+
+    assert not errors, f"{type(errors[0]).__name__}: {errors[0]}"
+    assert result.get("fk") == 1, "worker 线程的新连接应启用外键检查"
+    res = result["res"]
+    assert res.ok, res.to_dict()
+    assert res.data["indexed"] == 1
+    assert len(statements) == 2, statements
+    item_pos = next(i for i, s in enumerate(statements) if "plg_kb_store_item" in s)
+    emb_pos = next(i for i, s in enumerate(statements) if "plg_kb_store_embedding" in s)
+    assert item_pos < emb_pos, f"INSERT 顺序错误：{statements}"
