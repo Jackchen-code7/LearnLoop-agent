@@ -1,0 +1,38 @@
+# CODEOWNERS
+#
+# 作用：PR 会自动把对应目录的归属人加成 reviewer。
+# 人数确定后，把下面的 @core-owner / @待填 替换成真实账号（GitHub/Gitee 用户名）。
+#
+# 规则：**一个人只拥有自己的插件目录**；内核目录由组长统一持有。
+# 这条规则的作用不是防人，而是防"两个人在同一文件上互相覆盖"。
+
+# ---------------------------------------------------------------------------
+# 平台内核：只有组长改（任何内核改动都要走 chore/core 分支）
+# ---------------------------------------------------------------------------
+/backend/core/             @core-owner
+/backend/infra/            @core-owner
+/backend/agent/            @core-owner
+/backend/api/              @core-owner
+/backend/config/           @core-owner
+/backend/app.py            @core-owner
+/frontend/src/plugin-host/ @core-owner
+/frontend/src/router/      @core-owner
+/frontend/src/components/  @core-owner
+/frontend/src/views/       @core-owner
+/scripts/                  @core-owner
+/平台化/                    @core-owner
+/.github/                  @core-owner
+
+# ---------------------------------------------------------------------------
+# 示例插件：一人一目录（把账号换成真实成员；新增插件时复制一行改路径）
+# ---------------------------------------------------------------------------
+/backend/plugins/demo_hello/     @core-owner
+/backend/plugins/demo_page/      @core-owner
+/backend/plugins/demo_settings/  @core-owner
+/backend/plugins/demo_full/      @core-owner
+/frontend/src/plugins/demo_page/     @core-owner
+/frontend/src/plugins/demo_settings/ @core-owner
+
+# 新插件示例（复制后改账号）：
+# /backend/plugins/<id下划线>/      @成员账号
+# /frontend/src/plugins/<id下划线>/ @成员账号
