@@ -1,0 +1,54 @@
+name: ci
+
+# 三条卡口，缺一不可：
+#   1) 边界：插件有没有 import 内核
+#   2) 契约：pytest 里的契约/加载器/接口测试
+#   3) 构建：前端能不能编译（Vite 会在构建期做插件自动发现）
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  boundary:
+    name: 依赖边界
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: 扫描插件 import
+        run: python scripts/check_boundaries.py --root backend/plugins
+
+  backend:
+    name: 契约测试
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: 安装依赖
+        run: pip install -r backend/requirements.txt
+      - name: 平台自检
+        run: python scripts/verify_platform.py --strict
+      - name: pytest
+        working-directory: backend
+        run: python -m pytest -q
+
+  frontend:
+    name: 前端构建
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: 安装依赖
+        working-directory: frontend
+        run: npm ci || npm install
+      - name: 构建（插件在构建期被发现）
+        working-directory: frontend
+        run: npm run build
