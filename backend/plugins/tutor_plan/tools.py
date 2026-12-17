@@ -1,0 +1,132 @@
+"""E1 工具：作业规划对外工具 + 组内内部工具（读步骤表）。"""
+
+from core.host import Tool, ToolResult, ToolSpec
+
+from .service import planner
+from .service import store as store_service
+from .service.errors import TutorPlanError
+
+_PLAN_ERRORS = [
+    "TUTOR_PLAN_ASSIGNMENT_NOT_FOUND",
+    "TUTOR_PLAN_STEP_NOT_FOUND",
+    "TUTOR_PLAN_KB_UNAVAILABLE",
+    "TUTOR_PLAN_DB_FAILED",
+    "INTERNAL",
+]
+
+
+def _failure(exc: Exception) -> ToolResult:
+    if isinstance(exc, TutorPlanError):
+        return ToolResult.failure(exc.code, exc.detail)
+    return ToolResult.failure("INTERNAL", f"{type(exc).__name__}: {exc}")
+
+
+class PlanStepsTool(Tool):
+    spec = ToolSpec(
+        name="tutor_plan_steps",
+        description=(
+            "把已解析的作业要求拆成步骤，并逐步调用 kb_search 关联知识点与出处，返回步骤清单与覆盖自检。"
+            "提交作业后需要拆解步骤时调用；找不到知识点时步骤标记 covered=false，不编造出处。"
+        ),
+        schema={
+            "type": "object",
+            "properties": {
+                "assignment_id": {"type": "string", "description": "作业 id"},
+            },
+            "required": ["assignment_id"],
+        },
+        timeout_ms=180000,
+        max_retry=0,
+        error_codes=_PLAN_ERRORS,
+        idempotent=True,
+    )
+
+    def run(self, ctx, **kwargs) -> ToolResult:
+        try:
+            data = planner.plan_steps(kwargs.get("assignment_id"))
+            coverage = data["coverage"]
+            return ToolResult.success(
+                data,
+                summary=(
+                    f"已拆 {coverage['total']} 步，知识点覆盖 "
+                    f"{coverage['covered']}/{coverage['total']}"
+                    + (
+                        f"，缺口步骤 {coverage['missing']}"
+                        if coverage["missing"]
+                        else ""
+                    )
+                ),
+            )
+        except Exception as exc:  # noqa: BLE001
+            return _failure(exc)
+
+
+class GetStepsTool(Tool):
+    spec = ToolSpec(
+        name="tutor_plan_get_steps",
+        description="【作业辅导组内】读取某作业的全部步骤（含知识点与覆盖状态）。",
+        schema={
+            "type": "object",
+            "properties": {"assignment_id": {"type": "string", "description": "作业 id"}},
+            "required": ["assignment_id"],
+        },
+        timeout_ms=10000,
+        max_retry=0,
+        error_codes=["TUTOR_PLAN_DB_FAILED", "INTERNAL"],
+        idempotent=True,
+    )
+
+    def run(self, ctx, **kwargs) -> ToolResult:
+        try:
+            steps = store_service.list_steps(kwargs.get("assignment_id"))
+            return ToolResult.success({"steps": steps}, summary=f"共 {len(steps)} 个步骤")
+        except Exception as exc:  # noqa: BLE001
+            return _failure(exc)
+
+
+class GetStepTool(Tool):
+    spec = ToolSpec(
+        name="tutor_plan_get_step",
+        description="【作业辅导组内】按 assignment_id 与 seq 读取单个步骤。",
+        schema={
+            "type": "object",
+            "properties": {
+                "assignment_id": {"type": "string", "description": "作业 id"},
+                "seq": {"type": "integer", "description": "步骤序号"},
+            },
+            "required": ["assignment_id", "seq"],
+        },
+        timeout_ms=10000,
+        max_retry=0,
+        error_codes=["TUTOR_PLAN_STEP_NOT_FOUND", "TUTOR_PLAN_DB_FAILED", "INTERNAL"],
+        idempotent=True,
+    )
+
+    def run(self, ctx, **kwargs) -> ToolResult:
+        try:
+            step = store_service.get_step(kwargs.get("assignment_id"), kwargs.get("seq"))
+            return ToolResult.success(step, summary=f"步骤 {step['seq']}：{step['action'][:40]}")
+        except Exception as exc:  # noqa: BLE001
+            return _failure(exc)
+
+
+class UncoveredStepsTool(Tool):
+    spec = ToolSpec(
+        name="tutor_plan_uncovered_steps",
+        description="【作业辅导组内】列出所有未覆盖知识点（covered=false）的步骤，供弱项汇总使用。",
+        schema={"type": "object", "properties": {}},
+        timeout_ms=10000,
+        max_retry=0,
+        error_codes=["TUTOR_PLAN_DB_FAILED", "INTERNAL"],
+        idempotent=True,
+    )
+
+    def run(self, ctx, **kwargs) -> ToolResult:
+        try:
+            steps = store_service.list_uncovered_steps()
+            return ToolResult.success({"steps": steps}, summary=f"未覆盖步骤 {len(steps)} 个")
+        except Exception as exc:  # noqa: BLE001
+            return _failure(exc)
+
+
+TOOLS = [PlanStepsTool(), GetStepsTool(), GetStepTool(), UncoveredStepsTool()]
