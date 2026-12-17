@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import pytest
 
 from core.contracts.tool import ToolResult
-from core.errors import known_codes
+from core.errors import DomainError, known_codes
 from core.registry import settings as settings_reg
 from core.registry import tasks as task_reg
 from core.registry import tools as tool_reg
@@ -34,6 +34,7 @@ _TUTOR_PLUGINS = (
 _TUTOR_TABLES = (
     "plg_tutor_parse_assignment",
     "plg_tutor_plan_step",
+    "plg_tutor_plan_web_source",
     "plg_tutor_guide_level_log",
     "plg_tutor_guide_weakpoint",
     "plg_tutor_draft_record",
@@ -55,12 +56,28 @@ def _run_tool(app, name: str, **kwargs):
         return tool.run(ctx=None, **kwargs)
 
 
+class _ToolProxy:
+    def __init__(self, fn):
+        self.run = fn
+
+
 class _FakeKB:
     def __init__(self):
         self.calls = []
         self.hits = []
         self.empty_keywords = ()
         self.fail = None
+        # 联网搜索 / 知识库扩充桩
+        self.web_results = []
+        self.web_calls = []
+        self.web_fail = None
+        self.ingest_calls = []
+        self.ingest_fail = None
+        self.lookup_calls = []
+        self.lookup_fail = None
+        self.web_items = {}
+        self.return_web_hits = True
+        self._counter = 0
 
     def run(self, ctx=None, **kwargs):
         self.calls.append(dict(kwargs))
@@ -68,8 +85,71 @@ class _FakeKB:
             return ToolResult.failure(self.fail[0], self.fail[1])
         query = str(kwargs.get("query") or "")
         if any(keyword in query for keyword in self.empty_keywords):
+            if self.web_items and self.return_web_hits:
+                hits = [
+                    {
+                        "item_id": item["item_id"],
+                        "provenance": item["provenance"],
+                        "score": 0.85,
+                        "source_type": item["source_type"],
+                        "source_ref": item["source_ref"],
+                        "text": "联网来源条目",
+                    }
+                    for item in self.web_items.values()
+                ]
+                return ToolResult.success({"hits": hits}, summary=f"命中 {len(hits)} 条")
             return ToolResult.success({"hits": []}, summary="命中 0 条")
         return ToolResult.success({"hits": list(self.hits)}, summary="fake kb")
+
+    def run_web_search(self, query, top_k=None):
+        self.web_calls.append({"query": query, "top_k": top_k})
+        if self.web_fail:
+            raise self.web_fail
+        return {"results": list(self.web_results)}
+
+    def run_ingest(self, ctx=None, **kwargs):
+        self.ingest_calls.append(dict(kwargs))
+        if self.ingest_fail:
+            return ToolResult.failure(self.ingest_fail[0], self.ingest_fail[1])
+        item_ids = []
+        skipped = 0
+        material_ref = str(kwargs.get("material_ref") or "")
+        for chunk in kwargs.get("chunks") or []:
+            provenance = str(chunk.get("provenance") or "")
+            if provenance in self.web_items:
+                skipped += 1
+                continue
+            self._counter += 1
+            item_id = f"w{self._counter}"
+            self.web_items[provenance] = {
+                "item_id": item_id,
+                "provenance": provenance,
+                "source_ref": material_ref,
+                "source_type": str(kwargs.get("source_type") or "other"),
+            }
+            item_ids.append(item_id)
+        return ToolResult.success(
+            {"indexed": len(item_ids), "item_ids": item_ids, "skipped": skipped},
+            summary=f"入库 {len(item_ids)} 条，跳过 {skipped} 条",
+        )
+
+    def run_lookup(self, ctx=None, **kwargs):
+        self.lookup_calls.append(dict(kwargs))
+        if self.lookup_fail:
+            return ToolResult.failure(self.lookup_fail[0], self.lookup_fail[1])
+        provenances = kwargs.get("provenances")
+        source_ref = kwargs.get("source_ref")
+        items = []
+        for item in self.web_items.values():
+            if provenances is not None and item["provenance"] not in provenances:
+                continue
+            if source_ref is not None and item["source_ref"] != source_ref:
+                continue
+            items.append(dict(item))
+        if provenances is not None:
+            order = {str(p): i for i, p in enumerate(provenances)}
+            items.sort(key=lambda it: order.get(it["provenance"], 10**9))
+        return ToolResult.success({"items": items}, summary=f"查询到 {len(items)} 条")
 
 
 @pytest.fixture()
@@ -77,13 +157,20 @@ def kb_stub(app, monkeypatch):
     planner = _plugin_module("tutor_plan_steps", "service.planner")
     real_resolve = planner.resolve_tool
     stub = _FakeKB()
+    ingest_proxy = _ToolProxy(stub.run_ingest)
+    lookup_proxy = _ToolProxy(stub.run_lookup)
 
     def fake_resolve(name):
         if name == "kb_search":
             return stub
+        if name == "kb_ingest_chunks":
+            return ingest_proxy
+        if name == "kb_lookup_items":
+            return lookup_proxy
         return real_resolve(name)
 
     monkeypatch.setattr(planner, "resolve_tool", fake_resolve)
+    monkeypatch.setattr(planner, "web_search", stub.run_web_search)
     return stub
 
 
@@ -165,13 +252,19 @@ def test_plugins_group_settings_tables_errors_health(app, client):
     groups_meta = {g["key"]: g for g in settings_reg.groups()}
     assert groups_meta["tutor"]["owner"] == "tutor.parse"
     fields = {f["key"]: f for f in settings_reg.editable_fields()}
-    for key in ("tutor.default_level", "tutor.max_steps", "tutor.multimodal_model"):
+    for key in (
+        "tutor.default_level",
+        "tutor.max_steps",
+        "tutor.web_max_results",
+        "tutor.multimodal_model",
+    ):
         assert key in fields
         assert fields[key]["owner"] == "tutor.parse"
     assert fields["tutor.default_level"]["choices"] == ["L1", "L2", "L3", "L4"]
     snap = client.get("/api/settings").get_json()["data"]["values"]
     assert snap["tutor.default_level"] == "L1"
     assert snap["tutor.max_steps"] == 10
+    assert snap["tutor.web_max_results"] == 3
     assert snap["tutor.multimodal_model"] == ""
 
     # 5 张表均创建
@@ -313,16 +406,26 @@ def test_plan_steps_knowledge_points_and_coverage(client, kb_stub):
             "deliverable",
             "knowledge_points",
             "covered",
+            "web_sources",
         }
         assert step["action"] and step["deliverable"]
+        assert step["web_sources"] == []
+    assert data["warnings"] == []
     first, second = data["steps"]
     assert first["covered"] is True
     assert first["knowledge_points"] == [
-        {"item_id": "k1", "provenance": "mat-1#page=1", "score": 0.9}
+        {
+            "item_id": "k1",
+            "provenance": "mat-1#page=1",
+            "score": 0.9,
+            "source_type": "document",
+            "source_ref": "mat-1",
+        }
     ]
     # 空命中不失败，标未覆盖，不编造知识点
     assert second["covered"] is False
     assert second["knowledge_points"] == []
+    assert second["web_sources"] == []
     assert data["coverage"] == {"covered": 1, "total": 2, "missing": [2]}
     assert [c["query"] for c in kb_stub.calls] == ["解释牛顿第二定律", "计算滑块加速度"]
 
@@ -543,3 +646,319 @@ def test_tutoring_task_end_to_end_and_failure(client, execute, kb_stub):
     execute(task_id2)
     task = client.get(f"/api/tasks/{task_id2}").get_json()["data"]
     assert task["state"] == "FAILED"
+
+
+# ---------------------------------------------------------------------------
+# 7. 作业级双开关、空命中联网搜索与知识库扩充、来源标注
+# ---------------------------------------------------------------------------
+def _set_options(client, aid, web_search_enabled, kb_expand_enabled):
+    return client.post(
+        f"/api/plugins/tutor.entry/assignments/{aid}/options",
+        json={
+            "web_search_enabled": web_search_enabled,
+            "kb_expand_enabled": kb_expand_enabled,
+        },
+    )
+
+
+def _web_result(url, title="示例页面", snippet="示例摘要"):
+    return {
+        "title": title,
+        "url": url,
+        "snippet": snippet,
+        "summary": "",
+        "published_at": "2026-12-17",
+    }
+
+
+def test_assignment_options_two_switches_default_off_and_persist(client):
+    aid = _new_assignment(client, "1. 联网题")
+    detail = client.get(f"/api/plugins/tutor.entry/assignments/{aid}").get_json()["data"]
+    assert detail["web_search_enabled"] is False
+    assert detail["kb_expand_enabled"] is False
+
+    resp = _set_options(client, aid, True, False)
+    assert resp.status_code == 200, resp.get_json()
+    data = resp.get_json()["data"]
+    assert data == {
+        "assignment_id": aid,
+        "web_search_enabled": True,
+        "kb_expand_enabled": False,
+    }
+    detail = client.get(f"/api/plugins/tutor.entry/assignments/{aid}").get_json()["data"]
+    assert detail["web_search_enabled"] is True
+    assert detail["kb_expand_enabled"] is False
+
+    # 另一个作业保持默认关闭（按作业保存）
+    other = _new_assignment(client, "1. 另一道题")
+    other_detail = client.get(f"/api/plugins/tutor.entry/assignments/{other}").get_json()["data"]
+    assert other_detail["web_search_enabled"] is False
+    assert other_detail["kb_expand_enabled"] is False
+
+    # 参数校验
+    resp = client.post(
+        f"/api/plugins/tutor.entry/assignments/{aid}/options",
+        json={"web_search_enabled": True},
+    )
+    assert resp.status_code == 400
+    assert resp.get_json()["code"] == "TUTOR_ENTRY_BAD_PARAMS"
+    resp = client.post(
+        f"/api/plugins/tutor.entry/assignments/{aid}/options",
+        json={"web_search_enabled": "yes", "kb_expand_enabled": False},
+    )
+    assert resp.status_code == 400
+    assert resp.get_json()["code"] == "TUTOR_ENTRY_BAD_PARAMS"
+    resp = _set_options(client, "no-such-assignment", True, True)
+    assert resp.status_code == 404
+    assert resp.get_json()["code"] == "TUTOR_PARSE_ASSIGNMENT_NOT_FOUND"
+
+
+def test_web_search_reference_only_when_kb_expand_off(client, kb_stub):
+    aid = _new_assignment(client, "1. 联网题")
+    kb_stub.empty_keywords = ("联网题",)
+    kb_stub.web_results = [
+        _web_result("https://example.com/a", title="参考A"),
+        _web_result("https://example.com/b", title="参考B"),
+    ]
+    assert _set_options(client, aid, True, False).status_code == 200
+
+    resp = client.post(f"/api/plugins/tutor.entry/assignments/{aid}/plan", json={})
+    assert resp.status_code == 200, resp.get_json()
+    data = resp.get_json()["data"]
+    assert data["warnings"] == []
+    step = data["steps"][0]
+    assert step["covered"] is True
+    assert step["knowledge_points"] == []
+    assert [w["url"] for w in step["web_sources"]] == [
+        "https://example.com/a",
+        "https://example.com/b",
+    ]
+    for src in step["web_sources"]:
+        assert src["status"] == "reference"
+        assert src["provenance"] == ""
+        assert src["kb_item_id"] == ""
+        assert src["title"] and src["snippet"]
+    assert data["coverage"] == {"covered": 1, "total": 1, "missing": []}
+    assert kb_stub.web_calls == [{"query": "联网题", "top_k": 3}]
+    assert kb_stub.ingest_calls == []
+    assert kb_stub.lookup_calls == []
+
+    # 刷新后 GET steps 仍带联网参考来源
+    got = client.get(f"/api/plugins/tutor.entry/assignments/{aid}/steps").get_json()["data"]
+    assert got["steps"][0]["web_sources"] == step["web_sources"]
+
+
+def test_kb_expand_requires_web_search_enabled(client, kb_stub):
+    aid = _new_assignment(client, "1. 联网题")
+    kb_stub.empty_keywords = ("联网题",)
+    kb_stub.web_results = [_web_result("https://example.com/a")]
+    assert _set_options(client, aid, False, True).status_code == 200
+
+    resp = client.post(f"/api/plugins/tutor.entry/assignments/{aid}/plan", json={})
+    assert resp.status_code == 200, resp.get_json()
+    step = resp.get_json()["data"]["steps"][0]
+    assert step["covered"] is False
+    assert step["web_sources"] == []
+    assert kb_stub.web_calls == []
+    assert kb_stub.ingest_calls == []
+
+
+def test_web_search_and_kb_expand_ingest_with_source_annotation(client, kb_stub):
+    aid = _new_assignment(client, "1. 联网题")
+    kb_stub.empty_keywords = ("联网题",)
+    kb_stub.web_results = [
+        _web_result("https://example.com/a", title="参考A", snippet="内容A"),
+        _web_result("https://example.com/b", title="参考B", snippet="内容B"),
+    ]
+    assert _set_options(client, aid, True, True).status_code == 200
+
+    resp = client.post(f"/api/plugins/tutor.entry/assignments/{aid}/plan", json={})
+    assert resp.status_code == 200, resp.get_json()
+    data = resp.get_json()["data"]
+    assert data["warnings"] == []
+    step = data["steps"][0]
+    assert step["covered"] is True
+    assert len(step["web_sources"]) == 2
+    for src in step["web_sources"]:
+        assert src["status"] == "indexed"
+        assert src["kb_item_id"]
+        assert src["provenance"].endswith(f"#url={src['url']}")
+        assert src["provenance"].startswith("web-")
+        ref = src["provenance"].split("#", 1)[0]
+        assert len(ref) == 20
+        assert src["provenance"] == f"{ref}#url={src['url']}"
+
+    # 每个 URL 单独调用一次 kb_ingest_chunks（source_type=other、W1 来源约定）
+    assert len(kb_stub.ingest_calls) == 2
+    for call in kb_stub.ingest_calls:
+        assert call["source_type"] == "other"
+        assert call["material_ref"].startswith("web-")
+        assert len(call["chunks"]) == 1
+        assert call["chunks"][0]["provenance"].startswith(call["material_ref"] + "#url=")
+        assert call["chunks"][0]["text"].strip()
+
+    # 入库后的知识点带来源标注与真实相似度
+    assert len(step["knowledge_points"]) == 2
+    for kp in step["knowledge_points"]:
+        assert set(kp.keys()) == {
+            "item_id",
+            "provenance",
+            "score",
+            "source_type",
+            "source_ref",
+        }
+        assert kp["source_type"] == "other"
+        assert kp["source_ref"] == kp["provenance"].split("#", 1)[0]
+        assert kp["provenance"].startswith(kp["source_ref"] + "#url=")
+        assert kp["score"] == 0.85
+
+    # L1 指导里也能显示联网来源（不调用模型）
+    guide = client.post(
+        f"/api/plugins/tutor.guide/assignments/{aid}/guide", json={"level": "L1"}
+    )
+    assert guide.status_code == 200, guide.get_json()
+    assert "https://example.com/a" in guide.get_json()["data"]["content"]
+
+    got = client.get(f"/api/plugins/tutor.entry/assignments/{aid}/steps").get_json()["data"]
+    assert got["steps"][0]["web_sources"] == step["web_sources"]
+
+
+def test_kb_expand_reuses_existing_item_via_lookup(client, kb_stub):
+    aid = _new_assignment(client, "1. 联网题")
+    kb_stub.empty_keywords = ("联网题",)
+    kb_stub.web_results = [_web_result("https://example.com/a", title="参考A")]
+    # 模拟知识库检索空命中，但来源条目已存在（min_score 过滤/幂等复用场景）
+    kb_stub.return_web_hits = False
+    from plugins.tutor_plan.service import rules as plan_rules
+
+    material_ref, provenance = plan_rules.web_provenance("https://example.com/a")
+    kb_stub.web_items[provenance] = {
+        "item_id": "existing-1",
+        "provenance": provenance,
+        "source_ref": material_ref,
+        "source_type": "other",
+    }
+    assert _set_options(client, aid, True, True).status_code == 200
+
+    resp = client.post(f"/api/plugins/tutor.entry/assignments/{aid}/plan", json={})
+    assert resp.status_code == 200, resp.get_json()
+    step = resp.get_json()["data"]["steps"][0]
+    assert step["web_sources"][0]["status"] == "existing"
+    assert step["web_sources"][0]["kb_item_id"] == "existing-1"
+    assert kb_stub.ingest_calls == []
+    assert kb_stub.lookup_calls and "provenances" in kb_stub.lookup_calls[0]
+    assert step["knowledge_points"] == [
+        {
+            "item_id": "existing-1",
+            "provenance": provenance,
+            "score": 0.0,
+            "source_type": "other",
+            "source_ref": material_ref,
+        }
+    ]
+
+
+def test_web_search_handles_empty_kb_index_when_enabled(client, kb_stub):
+    aid = _new_assignment(client, "1. 联网题")
+    kb_stub.empty_keywords = ()
+    kb_stub.fail = ("KB_SEARCH_INDEX_EMPTY", "知识库索引为空")
+    kb_stub.web_results = [_web_result("https://example.com/a", title="参考A")]
+    assert _set_options(client, aid, True, True).status_code == 200
+
+    resp = client.post(f"/api/plugins/tutor.entry/assignments/{aid}/plan", json={})
+    assert resp.status_code == 200, resp.get_json()
+    data = resp.get_json()["data"]
+    step = data["steps"][0]
+    assert step["covered"] is True
+    assert step["web_sources"][0]["status"] == "indexed"
+    assert step["knowledge_points"][0]["source_type"] == "other"
+    assert len(kb_stub.ingest_calls) == 1
+
+    # 未开联网开关时保持原有错误码语义
+    other = _new_assignment(client, "1. 联网题")
+    resp = client.post(f"/api/plugins/tutor.entry/assignments/{other}/plan", json={})
+    assert resp.status_code == 503
+    assert resp.get_json()["code"] == "TUTOR_PLAN_KB_UNAVAILABLE"
+
+
+def test_web_search_failure_degrades_with_warning(client, kb_stub):
+    aid = _new_assignment(client, "1. 联网题")
+    kb_stub.empty_keywords = ("联网题",)
+    kb_stub.web_fail = DomainError("WEB_SEARCH_UNAVAILABLE", "联网搜索未开启")
+    assert _set_options(client, aid, True, True).status_code == 200
+
+    resp = client.post(f"/api/plugins/tutor.entry/assignments/{aid}/plan", json={})
+    assert resp.status_code == 200, resp.get_json()
+    data = resp.get_json()["data"]
+    step = data["steps"][0]
+    assert step["covered"] is False
+    assert step["knowledge_points"] == []
+    assert step["web_sources"] == []
+    assert data["warnings"]
+    assert "TUTOR_PLAN_WEB_SEARCH_FAILED" in " ".join(data["warnings"])
+    assert "WEB_SEARCH_UNAVAILABLE" in " ".join(data["warnings"])
+
+
+def test_kb_expand_failure_keeps_web_reference_and_warns(client, kb_stub):
+    aid = _new_assignment(client, "1. 联网题")
+    kb_stub.empty_keywords = ("联网题",)
+    kb_stub.web_results = [_web_result("https://example.com/a", title="参考A")]
+    kb_stub.ingest_fail = ("KB_EMBED_FAILED", "向量模型未配置")
+    assert _set_options(client, aid, True, True).status_code == 200
+
+    resp = client.post(f"/api/plugins/tutor.entry/assignments/{aid}/plan", json={})
+    assert resp.status_code == 200, resp.get_json()
+    data = resp.get_json()["data"]
+    step = data["steps"][0]
+    assert step["covered"] is True
+    assert step["knowledge_points"] == []
+    assert len(step["web_sources"]) == 1
+    assert step["web_sources"][0]["status"] == "failed"
+    assert "KB_EMBED_FAILED" in step["web_sources"][0]["error"]
+    assert "TUTOR_PLAN_KB_EXPAND_FAILED" in " ".join(data["warnings"])
+
+
+def test_too_long_web_url_not_ingested(client, kb_stub):
+    aid = _new_assignment(client, "1. 联网题")
+    kb_stub.empty_keywords = ("联网题",)
+    long_url = "https://example.com/" + "a" * 520
+    kb_stub.web_results = [_web_result(long_url, title="超长链接")]
+    assert _set_options(client, aid, True, True).status_code == 200
+
+    resp = client.post(f"/api/plugins/tutor.entry/assignments/{aid}/plan", json={})
+    assert resp.status_code == 200, resp.get_json()
+    data = resp.get_json()["data"]
+    step = data["steps"][0]
+    assert step["covered"] is True
+    assert step["knowledge_points"] == []
+    assert step["web_sources"][0]["status"] == "failed"
+    assert "512" in step["web_sources"][0]["error"]
+    assert kb_stub.ingest_calls == []
+    assert "TUTOR_PLAN_KB_EXPAND_FAILED" in " ".join(data["warnings"])
+
+
+def test_assignment_option_columns_lazy_migration(app, client):
+    """旧库缺开关列时：首次读写自动 ALTER 补列，旧作业默认关闭。"""
+    from core.host import db
+    from sqlalchemy import text
+
+    aid = _new_assignment(client, "1. 迁移题")
+    with app.app_context():
+        db.session.execute(
+            text("ALTER TABLE plg_tutor_parse_assignment DROP COLUMN web_search_enabled")
+        )
+        db.session.execute(
+            text("ALTER TABLE plg_tutor_parse_assignment DROP COLUMN kb_expand_enabled")
+        )
+        db.session.commit()
+
+    detail = client.get(f"/api/plugins/tutor.entry/assignments/{aid}")
+    assert detail.status_code == 200, detail.get_json()
+    data = detail.get_json()["data"]
+    assert data["web_search_enabled"] is False
+    assert data["kb_expand_enabled"] is False
+
+    resp = _set_options(client, aid, True, True)
+    assert resp.status_code == 200, resp.get_json()
+    assert resp.get_json()["data"]["web_search_enabled"] is True
+    assert resp.get_json()["data"]["kb_expand_enabled"] is True
