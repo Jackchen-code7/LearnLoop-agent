@@ -24,8 +24,9 @@
 | --- | --- | --- |
 | POST | `/api/plugins/tutor.entry/assignments` | 提交作业要求（成功 201） |
 | GET | `/api/plugins/tutor.entry/assignments` | 作业列表（limit/offset） |
-| GET | `/api/plugins/tutor.entry/assignments/<id>` | 作业详情 |
-| POST | `/api/plugins/tutor.entry/assignments/<id>/plan` | 拆步骤并关联知识点 |
+| GET | `/api/plugins/tutor.entry/assignments/<id>` | 作业详情（含作业级开关字段） |
+| POST | `/api/plugins/tutor.entry/assignments/<id>/options` | 保存作业级双开关 `{web_search_enabled, kb_expand_enabled}` |
+| POST | `/api/plugins/tutor.entry/assignments/<id>/plan` | 拆步骤并关联知识点/联网参考（返回 `warnings`） |
 | GET | `/api/plugins/tutor.entry/assignments/<id>/steps` | 读取步骤与覆盖自检 |
 | POST | `/api/plugins/tutor.entry/assignments/<id>/steps/<seq>/draft` | 草稿检查（L3+） |
 

@@ -15,6 +15,8 @@ _CAPABILITY_CODES = {
     "TUTOR_PARSE_MULTIMODAL_MISSING",
     "TUTOR_PARSE_LLM_FAILED",
     "TUTOR_PLAN_KB_UNAVAILABLE",
+    "TUTOR_PLAN_WEB_SEARCH_FAILED",
+    "TUTOR_PLAN_KB_EXPAND_FAILED",
     "TUTOR_GUIDE_LLM_FAILED",
     "NO_SUCH_TOOL",
 }
@@ -130,6 +132,34 @@ def get_assignment(assignment_id):
     return _ok(result.data)
 
 
+@bp.post("/assignments/<assignment_id>/options")
+def set_options(assignment_id):
+    payload = _payload()
+    if "web_search_enabled" not in payload or "kb_expand_enabled" not in payload:
+        return _fail(
+            "TUTOR_ENTRY_BAD_PARAMS",
+            "必须同时提供 web_search_enabled 与 kb_expand_enabled（布尔值）",
+        )
+    web_search_enabled = payload.get("web_search_enabled")
+    kb_expand_enabled = payload.get("kb_expand_enabled")
+    if not isinstance(web_search_enabled, bool) or not isinstance(kb_expand_enabled, bool):
+        return _fail(
+            "TUTOR_ENTRY_BAD_PARAMS",
+            "web_search_enabled 与 kb_expand_enabled 必须为布尔值",
+        )
+    result, err = _invoke(
+        "tutor_parse_set_options",
+        assignment_id=assignment_id,
+        web_search_enabled=web_search_enabled,
+        kb_expand_enabled=kb_expand_enabled,
+    )
+    if err:
+        return _fail(*err)
+    if not result.ok:
+        return _fail(result.error_code, result.error)
+    return _ok(result.data)
+
+
 @bp.post("/assignments/<assignment_id>/plan")
 def plan_steps(assignment_id):
     result, err = _invoke("tutor_plan_steps", assignment_id=assignment_id)
@@ -160,6 +190,7 @@ def get_steps(assignment_id):
             "deliverable": s.get("deliverable"),
             "knowledge_points": s.get("knowledge_points") or [],
             "covered": bool(s.get("covered")),
+            "web_sources": s.get("web_sources") or [],
         }
         for s in raw_steps
         if isinstance(s, dict)
