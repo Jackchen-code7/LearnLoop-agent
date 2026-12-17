@@ -137,6 +137,54 @@ class ListAssignmentsTool(Tool):
             return _failure(exc)
 
 
+class SetOptionsTool(Tool):
+    spec = ToolSpec(
+        name="tutor_parse_set_options",
+        description="【作业辅导组内/接口】按作业保存两个独立开关：联网搜索与知识库扩充（默认关闭）。",
+        schema={
+            "type": "object",
+            "properties": {
+                "assignment_id": {"type": "string", "description": "作业 id"},
+                "web_search_enabled": {
+                    "type": "boolean",
+                    "description": "空命中时是否启用联网搜索",
+                },
+                "kb_expand_enabled": {
+                    "type": "boolean",
+                    "description": "联网搜索结果是否写入知识库（需同时开启联网搜索才生效）",
+                },
+            },
+            "required": ["assignment_id", "web_search_enabled", "kb_expand_enabled"],
+        },
+        timeout_ms=10000,
+        max_retry=0,
+        error_codes=[
+            "TUTOR_PARSE_ASSIGNMENT_NOT_FOUND",
+            "TUTOR_PARSE_BAD_INPUT",
+            "TUTOR_PARSE_DB_FAILED",
+            "INTERNAL",
+        ],
+        idempotent=True,
+    )
+
+    def run(self, ctx, **kwargs) -> ToolResult:
+        try:
+            data = store_service.set_options(
+                kwargs.get("assignment_id"),
+                kwargs.get("web_search_enabled"),
+                kwargs.get("kb_expand_enabled"),
+            )
+            return ToolResult.success(
+                data,
+                summary=(
+                    f"开关已保存：联网搜索={'开' if data['web_search_enabled'] else '关'}，"
+                    f"知识库扩充={'开' if data['kb_expand_enabled'] else '关'}"
+                ),
+            )
+        except Exception as exc:  # noqa: BLE001
+            return _failure(exc)
+
+
 class SetLevelTool(Tool):
     spec = ToolSpec(
         name="tutor_parse_set_level",
@@ -178,5 +226,6 @@ TOOLS = [
     ParseAssignmentTool(),
     GetAssignmentTool(),
     ListAssignmentsTool(),
+    SetOptionsTool(),
     SetLevelTool(),
 ]

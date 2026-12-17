@@ -17,6 +17,9 @@ class TutorAssignment(db.Model):
     raw_kind = db.Column(db.String(16), nullable=False, default="text")
     parsed = db.Column(db.Text, nullable=False, default="{}")
     assist_level = db.Column(db.String(4), nullable=False, default="L1")
+    # 作业级开关（默认关闭；旧库通过 store._ensure_columns 启动后按需 ALTER 补列）
+    web_search_enabled = db.Column(db.Boolean, nullable=False, default=False)
+    kb_expand_enabled = db.Column(db.Boolean, nullable=False, default=False)
     created_at = db.Column(db.DateTime, default=utcnow, nullable=False, index=True)
     updated_at = db.Column(db.DateTime, default=utcnow, nullable=False)
 

@@ -9,6 +9,7 @@ def _check() -> list[dict]:
     """真实检查：读取当前配置，报告默认级别、步骤上限与多模态模型是否配置。"""
     level = get_setting("tutor.default_level", "L1")
     max_steps = get_setting("tutor.max_steps", 10)
+    web_max = get_setting("tutor.web_max_results", 3)
     model = str(get_setting("tutor.multimodal_model", "") or "").strip()
     return [
         {
@@ -20,6 +21,11 @@ def _check() -> list[dict]:
             "name": "步骤数上限",
             "ok": isinstance(max_steps, int) and 1 <= max_steps <= 50,
             "detail": f"当前上限 {max_steps}（1–50）",
+        },
+        {
+            "name": "空命中联网结果数",
+            "ok": isinstance(web_max, int) and 1 <= web_max <= 10,
+            "detail": f"空命中时每次最多采用 {web_max} 条联网搜索结果（1–10）",
         },
         {
             "name": "截图解析模型",
@@ -40,6 +46,8 @@ def _on_change(changed: dict) -> list[str]:
         notes.append("默认帮助级别已更新，仅对之后新建的作业生效")
     if "tutor.max_steps" in keys:
         notes.append("步骤数上限已更新，重新规划作业时生效")
+    if "tutor.web_max_results" in keys:
+        notes.append("空命中联网结果数已更新，重新规划作业时生效")
     if "tutor.multimodal_model" in keys:
         notes.append("截图解析多模态模型配置已更新")
     if not notes:
@@ -66,6 +74,12 @@ SETTINGS = SettingsContribution(
             "max": 50,
             "label": "步骤数上限（1–50）",
         },
+        "tutor.web_max_results": {
+            "type": int,
+            "min": 1,
+            "max": 10,
+            "label": "空命中联网搜索最多采用结果数（1–10）",
+        },
         "tutor.multimodal_model": {
             "type": str,
             "allow_empty": True,
@@ -75,6 +89,7 @@ SETTINGS = SettingsContribution(
     defaults={
         "tutor.default_level": "L1",
         "tutor.max_steps": 10,
+        "tutor.web_max_results": 3,
         "tutor.multimodal_model": "",
     },
     check=_check,
