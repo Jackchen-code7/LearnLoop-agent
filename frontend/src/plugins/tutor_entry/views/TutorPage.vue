@@ -134,7 +134,85 @@ const expanded = ref({})
 const planLoading = ref(false)
 const planError = ref('')
 const planNote = ref('')
+const planWarnings = ref([])
 const currentId = computed(() => current.value?.id || '')
+
+// ---- 作业级开关：联网搜索 / 知识库扩充（两个独立开关，按作业保存）----
+const webSearchEnabled = ref(false)
+const kbExpandEnabled = ref(false)
+const optionsLoading = ref(false)
+const optionsError = ref('')
+
+function syncOptionsFromCurrent() {
+  webSearchEnabled.value = !!current.value?.web_search_enabled
+  kbExpandEnabled.value = !!current.value?.kb_expand_enabled
+}
+
+async function saveOptions() {
+  if (!currentId.value) return
+  optionsLoading.value = true
+  optionsError.value = ''
+  try {
+    const data = await post(`${ENTRY_API}/assignments/${currentId.value}/options`, {
+      web_search_enabled: webSearchEnabled.value,
+      kb_expand_enabled: kbExpandEnabled.value,
+    })
+    webSearchEnabled.value = !!data.web_search_enabled
+    kbExpandEnabled.value = !!data.kb_expand_enabled
+    if (current.value) {
+      current.value.web_search_enabled = webSearchEnabled.value
+      current.value.kb_expand_enabled = kbExpandEnabled.value
+    }
+  } catch (err) {
+    optionsError.value = describeError(err)
+    syncOptionsFromCurrent()
+  } finally {
+    optionsLoading.value = false
+  }
+}
+
+function handleWebSearchChange(event) {
+  webSearchEnabled.value = !!event.target.checked
+  if (!webSearchEnabled.value) kbExpandEnabled.value = false
+  saveOptions()
+}
+
+function handleKbExpandChange(event) {
+  kbExpandEnabled.value = !!event.target.checked
+  saveOptions()
+}
+
+const SOURCE_LABELS = { document: '文档', video: '视频', other: '其他' }
+
+function kpSourceLabel(kp) {
+  const type = String(kp?.source_type || '').trim()
+  if (type) return SOURCE_LABELS[type] || type
+  return ''
+}
+
+function kpUrl(kp) {
+  const prov = String(kp?.provenance || '')
+  const marker = '#url='
+  const idx = prov.indexOf(marker)
+  if (idx < 0) return ''
+  const url = prov.slice(idx + marker.length)
+  return /^https?:\/\//.test(url) ? url : ''
+}
+
+function stepBadge(step) {
+  if ((step.knowledge_points || []).length) return { cls: 'ok', text: '已覆盖' }
+  if ((step.web_sources || []).length) return { cls: 'warn', text: '联网参考' }
+  return { cls: 'warn', text: '知识库暂无覆盖' }
+}
+
+function webSourceStatusLabel(src) {
+  const status = src?.status || ''
+  if (status === 'indexed') return '已写入知识库'
+  if (status === 'existing') return '已在知识库（复用）'
+  if (status === 'reference') return '仅联网参考（未写入知识库）'
+  if (status === 'failed') return '未写入知识库'
+  return status || '联网参考'
+}
 
 function toggleStep(seq) {
   expanded.value = { ...expanded.value, [seq]: !expanded.value[seq] }
@@ -154,6 +232,9 @@ async function selectAssignment(itemOrId) {
     expanded.value = {}
     planNote.value = ''
     planError.value = ''
+    planWarnings.value = []
+    optionsError.value = ''
+    syncOptionsFromCurrent()
     draftBody.value = ''
     draftResult.value = null
     draftError.value = ''
@@ -196,6 +277,7 @@ async function runPlan() {
     const data = await post(`${ENTRY_API}/assignments/${currentId.value}/plan`, {})
     steps.value = data.steps || []
     coverage.value = data.coverage || null
+    planWarnings.value = data.warnings || []
     expanded.value = {}
     if (!steps.value.some((s) => s.seq === draftStepSeq.value)) {
       draftStepSeq.value = steps.value.length ? steps.value[0].seq : null
@@ -203,11 +285,14 @@ async function runPlan() {
     if (guideStepSeq.value !== null && !steps.value.some((s) => s.seq === guideStepSeq.value)) {
       guideStepSeq.value = null
     }
-    planNote.value = `已拆解 ${steps.value.length} 步，知识点覆盖 ${
-      coverage.value?.covered ?? 0
-    }/${coverage.value?.total ?? 0}`
+    const webRefSteps = steps.value.filter((s) => (s.web_sources || []).length).length
+    planNote.value =
+      `已拆解 ${steps.value.length} 步，覆盖 ${coverage.value?.covered ?? 0}/${
+        coverage.value?.total ?? 0
+      }` + (webRefSteps ? `；其中联网参考步骤 ${webRefSteps} 个` : '')
   } catch (err) {
     planError.value = describeError(err)
+    planWarnings.value = []
   } finally {
     planLoading.value = false
   }
@@ -334,7 +419,8 @@ onMounted(() => {
       </div>
       <p class="muted small">
         提交作业要求 → 拆解步骤并关联知识点 → 按级别获取指导 → 草稿检查（只查不改）。
-        知识点找不到时显示「知识库暂无覆盖」，不编造出处；级别语义以后端返回为准。
+        知识点找不到时显示「知识库暂无覆盖」，不编造出处；可在选中作业后按作业开启联网搜索与知识库扩充；
+        级别语义以后端返回为准。
       </p>
       <p v-if="listError" class="alert">{{ listError }}</p>
     </section>
@@ -422,6 +508,33 @@ onMounted(() => {
             {{ planLoading ? '拆解中…' : '拆解步骤' }}
           </button>
         </div>
+        <div class="option-box">
+          <p class="muted small">空命中处理（仅对当前作业生效，按作业保存）</p>
+          <div class="row option-row">
+            <label class="switch-label">
+              <input
+                type="checkbox"
+                :checked="webSearchEnabled"
+                :disabled="optionsLoading"
+                @change="handleWebSearchChange"
+              />
+              联网搜索
+            </label>
+            <label class="switch-label" :class="{ disabled: !webSearchEnabled }">
+              <input
+                type="checkbox"
+                :checked="kbExpandEnabled"
+                :disabled="optionsLoading || !webSearchEnabled"
+                @change="handleKbExpandChange"
+              />
+              知识库扩充
+            </label>
+            <span class="muted small">
+              联网搜索：空命中时获取联网参考；知识库扩充：将联网结果按来源标注写入知识库（需先开启联网搜索）
+            </span>
+          </div>
+          <p v-if="optionsError" class="alert">{{ optionsError }}</p>
+        </div>
         <div class="parsed">
           <p class="muted small">作业要求</p>
           <ul class="req-list">
@@ -436,6 +549,9 @@ onMounted(() => {
         </div>
         <p v-if="planError" class="alert">{{ planError }}</p>
         <p v-if="planNote" class="alert ok">{{ planNote }}</p>
+        <div v-if="planWarnings && planWarnings.length" class="warn-list">
+          <p v-for="(w, idx) in planWarnings" :key="'w' + idx" class="alert warn">{{ w }}</p>
+        </div>
         <p v-if="stepsError" class="alert">{{ stepsError }}</p>
         <div v-if="coverage" class="coverage">
           <span class="badge" :class="coverage.missing && coverage.missing.length ? 'warn' : 'ok'">
@@ -454,9 +570,7 @@ onMounted(() => {
             <div class="step-head" @click="toggleStep(step.seq)">
               <span class="step-seq">{{ step.seq }}</span>
               <span class="step-action">{{ step.action }}</span>
-              <span class="badge" :class="step.covered ? 'ok' : 'warn'">
-                {{ step.covered ? '已覆盖' : '知识库暂无覆盖' }}
-              </span>
+              <span class="badge" :class="stepBadge(step).cls">{{ stepBadge(step).text }}</span>
               <span class="muted small toggle">{{ expanded[step.seq] ? '收起 ▾' : '展开 ▸' }}</span>
             </div>
             <div v-if="expanded[step.seq]" class="step-body">
@@ -468,16 +582,55 @@ onMounted(() => {
                     v-for="(kp, idx) in step.knowledge_points"
                     :key="step.seq + '-' + idx"
                   >
-                    <code class="mono">{{ kp.provenance }}</code>
+                    <template v-if="kpUrl(kp)">
+                      <span class="tag">联网搜索</span>
+                      <a
+                        class="source-link"
+                        :href="kpUrl(kp)"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >{{ kpUrl(kp) }}</a>
+                    </template>
+                    <template v-else>
+                      <span v-if="kpSourceLabel(kp)" class="tag">{{ kpSourceLabel(kp) }}</span>
+                      <code class="mono">{{ kp.provenance }}</code>
+                    </template>
                     <span class="muted small">
                       条目 {{ kp.item_id }} · 相关度 {{ Number(kp.score || 0).toFixed(3) }}
                     </span>
                   </li>
                 </ul>
               </div>
-              <p v-else class="muted small">
+              <p v-else-if="!(step.web_sources && step.web_sources.length)" class="muted small">
                 知识库暂无覆盖：本步骤未能关联到知识点出处，不编造来源。
               </p>
+              <div v-if="step.web_sources && step.web_sources.length" class="web-sources">
+                <p class="muted small">联网搜索参考</p>
+                <ul class="kp-list">
+                  <li
+                    v-for="(ws, idx) in step.web_sources"
+                    :key="step.seq + '-w' + idx"
+                    class="web-source"
+                  >
+                    <div class="web-line">
+                      <a
+                        class="source-link"
+                        :href="ws.url"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >{{ ws.title || ws.url }}</a>
+                      <span class="badge" :class="ws.status === 'failed' ? 'warn' : 'ok'">
+                        {{ webSourceStatusLabel(ws) }}
+                      </span>
+                    </div>
+                    <div class="muted small url-line">{{ ws.url }}</div>
+                    <div v-if="ws.summary || ws.snippet" class="muted small">
+                      {{ ws.summary || ws.snippet }}
+                    </div>
+                    <div v-if="ws.error" class="alert warn">{{ ws.error }}</div>
+                  </li>
+                </ul>
+              </div>
             </div>
           </li>
         </ul>
@@ -645,6 +798,17 @@ p { font-size: 13px; line-height: 1.75; margin: 0 0 8px; }
 .assignment-item.selected { border-color: var(--c-primary); background: var(--c-primary-soft); }
 .item-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .item-title { font-size: 13px; word-break: break-word; }
+.option-box {
+  padding: 9px 11px; border: 1px dashed var(--c-border-strong); border-radius: 8px;
+  margin-bottom: 10px; background: var(--c-surface-2);
+}
+.option-row { align-items: flex-start; margin-bottom: 4px; }
+.switch-label {
+  display: inline-flex; align-items: center; gap: 5px; font-size: 13px;
+  cursor: pointer; font-weight: 600;
+}
+.switch-label.disabled { opacity: 0.55; cursor: not-allowed; }
+.warn-list { margin-bottom: 6px; }
 .parsed { margin-bottom: 10px; }
 .req-list { margin: 0 0 8px; padding-left: 18px; list-style: disc; font-size: 13px; line-height: 1.7; }
 .req-list.constraints { color: var(--c-text-2); }
@@ -663,6 +827,14 @@ p { font-size: 13px; line-height: 1.75; margin: 0 0 8px; }
 .toggle { margin-left: auto; }
 .step-body { padding: 4px 12px 10px; border-top: 1px dashed var(--c-border); }
 .kp-list li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
+.kp-list li.web-source {
+  display: flex; flex-direction: column; align-items: stretch; gap: 3px;
+  border-top: 1px dashed var(--c-border); padding-top: 6px;
+}
+.web-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.source-link { color: var(--c-primary); word-break: break-all; text-decoration: underline; }
+.url-line { word-break: break-all; }
+.web-sources { margin-top: 8px; }
 .guide-box {
   padding: 10px 12px; border: 1px solid var(--c-border); border-radius: 8px; background: #fafbfc;
   margin-bottom: 10px;
