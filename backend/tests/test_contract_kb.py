@@ -613,3 +613,67 @@ def test_foreign_keys_on_and_parent_inserted_before_child(app, stub_encoder):
     item_pos = next(i for i, s in enumerate(statements) if "plg_kb_store_item" in s)
     emb_pos = next(i for i, s in enumerate(statements) if "plg_kb_store_embedding" in s)
     assert item_pos < emb_pos, f"INSERT 顺序错误：{statements}"
+
+
+# ---------------------------------------------------------------------------
+# 11. 联网来源（W4）写入约定：source_type=other + provenance=web-<hash>#url=<URL>
+# ---------------------------------------------------------------------------
+def test_web_source_ingest_idempotent_and_provenance_limit(app, stub_encoder):
+    material_ref = "web-abc123def456"
+    provenance = "web-abc123def456#url=https://example.com/article?a=1&b=2#sec"
+    chunks = [{
+        "text": "苹果是一种常见的水果（联网搜索摘要）。",
+        "provenance": provenance,
+    }]
+
+    first = _ingest(app, material_ref=material_ref, source_type="other", chunks=chunks)
+    assert first.ok, first.to_dict()
+    assert first.data["indexed"] == 1
+    assert first.data["skipped"] == 0
+    assert len(first.data["item_ids"]) == 1
+    item_id = first.data["item_ids"][0]
+
+    # source_type 保持 other；source_ref 为 web-<hash>；provenance 原样保留 URL 的 ? & #
+    with app.app_context():
+        listed = _run("kb_store_list_items", source_ref=material_ref, source_type="other")
+        assert listed.ok
+        assert listed.data["total"] == 1
+        item = listed.data["items"][0]
+        assert item["id"] == item_id
+        assert item["source_type"] == "other"
+        assert item["source_ref"] == material_ref
+        assert item["provenance"] == provenance
+
+    # 幂等：同一 provenance 重复提交不重复入库，计入 skipped
+    again = _ingest(app, material_ref=material_ref, source_type="other", chunks=chunks)
+    assert again.ok
+    assert again.data["indexed"] == 0
+    assert again.data["item_ids"] == []
+    assert again.data["skipped"] == 1
+
+    # 检索命中带 source_type=other 与原样 provenance（前端据此展示「来源：联网搜索」+ URL）
+    found = _search(app, "苹果")
+    assert found.ok, found.to_dict()
+    hit = next(h for h in found.data["hits"] if h["provenance"] == provenance)
+    assert hit["source_type"] == "other"
+    assert hit["source_ref"] == material_ref
+
+    # 长度边界：provenance 恰好 512 字符通过；513 字符返回 KB_EMBED_BAD_PROVENANCE
+    base = "web-len#url=https://example.com/"
+    ok_provenance = base + "a" * (512 - len(base))
+    assert len(ok_provenance) == 512
+    ok_write = _ingest(
+        app, material_ref="web-len", source_type="other",
+        chunks=[{"text": "香蕉 长度边界", "provenance": ok_provenance}],
+    )
+    assert ok_write.ok, ok_write.to_dict()
+    assert ok_write.data["indexed"] == 1
+
+    too_long = base + "a" * (513 - len(base))
+    assert len(too_long) == 513
+    bad = _ingest(
+        app, material_ref="web-len", source_type="other",
+        chunks=[{"text": "苹果 超长", "provenance": too_long}],
+    )
+    assert not bad.ok
+    assert bad.error_code == "KB_EMBED_BAD_PROVENANCE"

@@ -8,6 +8,8 @@
   - `kb_ingest_chunks`：校验 `material_ref` / `source_type` / `chunks` 与 `provenance` 格式 →
     按 `provenance` 查重（已存在跳过）→ 批量编码 → 交给 `kb_store_write_items` 在单事务里写条目+向量。
     返回 `{indexed, item_ids, skipped}`；幂等。
+    `provenance` 总长 ≤ 512 字符（超长返回 `KB_EMBED_BAD_PROVENANCE`）；联网来源（W4）约定：
+    `source_type="other"`、`material_ref=web-<hash>`、`provenance=web-<hash>#url=<URL>`，幂等沿用 `provenance`。
   - `kb_reindex`：`force=true` 全量重编码并覆盖向量；缺省/`false` 只补齐缺失或维度/模型不符的向量。
     返回 `{indexed, dim}`。
 - 内部工具：`kb_embed_text`（供 `kb.search` 编码查询向量）。

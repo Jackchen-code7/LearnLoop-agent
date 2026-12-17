@@ -178,6 +178,23 @@ function snippet(text) {
   return value.length > 72 ? `${value.slice(0, 72)}…` : value
 }
 
+/**
+ * 联网来源识别（W1 契约 1.1 来源约定）：provenance 含 `#url=` 片段时，
+ * 取第一个 `#url=` 之后到末尾的全部内容作为 URL（允许 URL 内带 ? & = #）。
+ */
+function webUrl(provenance) {
+  const text = String(provenance || '')
+  const marker = '#url='
+  const idx = text.indexOf(marker)
+  if (idx < 0) return ''
+  return text.slice(idx + marker.length).trim()
+}
+
+/** 只把 http/https URL 渲染成可点击链接，其他协议按纯文本显示。 */
+function isHttpUrl(url) {
+  return /^https?:\/\//i.test(String(url || ''))
+}
+
 onMounted(refreshAll)
 </script>
 
@@ -220,8 +237,19 @@ onMounted(refreshAll)
               <span class="badge score">{{ fmtScore(hit.score) }}</span>
               <code class="mono">{{ hit.provenance }}</code>
               <span class="tag">{{ hit.source_type }}</span>
+              <span v-if="webUrl(hit.provenance)" class="tag web-tag">来源：联网搜索</span>
             </div>
             <p class="hit-text">{{ hit.text }}</p>
+            <p v-if="webUrl(hit.provenance)" class="source-web small">
+              <span class="muted">URL：</span>
+              <a
+                v-if="isHttpUrl(webUrl(hit.provenance))"
+                :href="webUrl(hit.provenance)"
+                target="_blank"
+                rel="noopener noreferrer"
+              >{{ webUrl(hit.provenance) }}</a>
+              <span v-else class="mono">{{ webUrl(hit.provenance) }}</span>
+            </p>
             <p class="muted small">出处：{{ hit.source_ref }} · 条目 {{ hit.item_id }}</p>
           </li>
         </ul>
@@ -254,6 +282,14 @@ onMounted(refreshAll)
                 <span class="cite-idx">[{{ idx + 1 }}]</span>
                 <code class="mono">{{ cite.provenance }}</code>
                 <span class="muted small">条目 {{ cite.item_id }}</span>
+                <span v-if="webUrl(cite.provenance)" class="tag web-tag">来源：联网搜索</span>
+                <a
+                  v-if="webUrl(cite.provenance) && isHttpUrl(webUrl(cite.provenance))"
+                  :href="webUrl(cite.provenance)"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >{{ webUrl(cite.provenance) }}</a>
+                <span v-else-if="webUrl(cite.provenance)" class="mono">{{ webUrl(cite.provenance) }}</span>
               </li>
             </ul>
           </div>
@@ -299,7 +335,19 @@ onMounted(refreshAll)
               @click="openDetail(item)"
             >
               <td class="clip">{{ snippet(item.text) }}</td>
-              <td><code class="mono">{{ item.provenance }}</code></td>
+              <td>
+                <code class="mono">{{ item.provenance }}</code>
+                <div v-if="webUrl(item.provenance)" class="source-web small">
+                  <span class="tag web-tag">来源：联网搜索</span>
+                  <a
+                    v-if="isHttpUrl(webUrl(item.provenance))"
+                    :href="webUrl(item.provenance)"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >{{ webUrl(item.provenance) }}</a>
+                  <span v-else class="mono">{{ webUrl(item.provenance) }}</span>
+                </div>
+              </td>
               <td>{{ item.source_type }}</td>
             </tr>
           </tbody>
@@ -328,6 +376,19 @@ onMounted(refreshAll)
             <dd><code class="mono">{{ detail.provenance }}</code></dd>
             <dt>来源</dt>
             <dd>{{ detail.source_ref }}（{{ detail.source_type }}）</dd>
+            <template v-if="webUrl(detail.provenance)">
+              <dt>联网来源</dt>
+              <dd>
+                <span class="tag web-tag">来源：联网搜索</span>
+                <a
+                  v-if="isHttpUrl(webUrl(detail.provenance))"
+                  :href="webUrl(detail.provenance)"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >{{ webUrl(detail.provenance) }}</a>
+                <span v-else class="mono">{{ webUrl(detail.provenance) }}</span>
+              </dd>
+            </template>
             <dt>创建时间</dt>
             <dd>{{ detail.created_at || '—' }}</dd>
             <dt>条目 ID</dt>
@@ -380,6 +441,11 @@ h3 { margin: 0 0 8px; font-size: 13px; font-weight: 650; }
 p { font-size: 13px; line-height: 1.75; margin: 0 0 8px; }
 .row { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
 .tag { font-size: 11px; padding: 1px 8px; border-radius: 6px; background: #eef2ff; color: #4338ca; }
+.tag.web-tag { background: #e0f2fe; color: #0369a1; }
+.source-web { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0 0 6px; }
+.source-web a { color: var(--c-primary); word-break: break-all; text-decoration: underline; }
+.cite-list a { color: var(--c-primary); word-break: break-all; text-decoration: underline; }
+.meta a { color: var(--c-primary); word-break: break-all; text-decoration: underline; }
 .input {
   flex: 1; min-width: 160px; padding: 7px 10px;
   border: 1px solid var(--c-border-strong); border-radius: var(--radius-sm);

@@ -14,6 +14,7 @@ from core.host import get_setting, resolve_tool
 from . import encoder as enc_service
 
 SOURCE_TYPES = ("document", "video", "other")
+MAX_PROVENANCE_LENGTH = 512   # 与 plg_kb_store_item.provenance 列宽一致（契约约定）
 
 _DOC_PROVENANCE = re.compile(r"^(?:page|para)=\d+$")
 _VIDEO_PROVENANCE = re.compile(r"^t=\d+(?:\.\d+)?-\d+(?:\.\d+)?$")
@@ -31,6 +32,8 @@ class IngestError(Exception):
 def validate_provenance(material_ref: str, source_type: str, provenance: str) -> bool:
     """校验 provenance 是否形如 `<material_ref>#<定位>` 且定位符合来源类型。"""
     if not material_ref or not provenance:
+        return False
+    if len(provenance) > MAX_PROVENANCE_LENGTH:
         return False
     prefix = material_ref + "#"
     if not provenance.startswith(prefix):
