@@ -322,6 +322,51 @@ def upsert_embeddings(embeddings) -> dict:
         raise StoreError("KB_STORE_DB_FAILED", f"{type(exc).__name__}: {exc}") from exc
 
 
+def lookup_items(provenances=None, source_ref=None) -> dict:
+    """按 provenance 列表或 source_ref 查询已有条目的标识信息（只读）。
+
+    返回 {"items": [{item_id, provenance, source_ref, source_type}]}：
+    - 传 provenances 时按输入顺序返回已命中的条目（未命中的不返回）；
+    - 只传 source_ref 时按 created_at 升序，最多 500 条；
+    - 两者同时传时取交集；
+    - 空结果返回 {"items": []}（不是错误）。
+    """
+    try:
+        query = db.session.query(KbItem)
+        if provenances is not None:
+            provs = [str(p).strip() for p in provenances if str(p).strip()]
+            if not provs:
+                return {"items": []}
+            query = query.filter(KbItem.provenance.in_(provs))
+        if source_ref:
+            query = query.filter(KbItem.source_ref == str(source_ref))
+        rows = (
+            query.order_by(KbItem.created_at.asc(), KbItem.id.asc())
+            .limit(500)
+            .all()
+        )
+        items = [
+            {
+                "item_id": row.id,
+                "provenance": row.provenance,
+                "source_ref": row.source_ref,
+                "source_type": row.source_type,
+            }
+            for row in rows
+        ]
+        if provenances is not None:
+            order: dict = {}
+            for value in provenances:
+                key = str(value).strip()
+                if key and key not in order:
+                    order[key] = len(order)
+            items.sort(key=lambda it: order.get(it["provenance"], 10 ** 9))
+        return {"items": items}
+    except Exception as exc:  # noqa: BLE001
+        db.session.rollback()
+        raise StoreError("KB_STORE_DB_FAILED", f"{type(exc).__name__}: {exc}") from exc
+
+
 def stats() -> dict:
     """条目数、向量数、当前维度、最近索引时间。"""
     try:

@@ -235,6 +235,65 @@ class UpsertEmbeddingsTool(Tool):
             return _failure(exc)
 
 
+class LookupItemsTool(Tool):
+    spec = ToolSpec(
+        name="kb_lookup_items",
+        description=(
+            "按 provenance 列表或来源标识（source_ref）查询知识库中已存在的条目，返回 item_id 与出处信息。"
+            "只读、幂等、不依赖向量模型；用于写入幂等复用（拿到被 skipped 条目的 item_id）或按来源列举条目。"
+            "至少提供 provenances 或 source_ref 之一。"
+        ),
+        schema={
+            "type": "object",
+            "properties": {
+                "provenances": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "要查询的 provenance 列表（1–200 个非空字符串）；按输入顺序返回已命中的条目",
+                },
+                "source_ref": {
+                    "type": "string",
+                    "description": "来源标识（如 material_ref / web-<hash>）；返回该来源下最多 500 条",
+                },
+            },
+        },
+        timeout_ms=10000,
+        max_retry=0,
+        error_codes=["KB_STORE_BAD_PARAMS", "KB_STORE_DB_FAILED"],
+        idempotent=True,
+    )
+
+    def run(self, ctx, **kwargs) -> ToolResult:
+        provenances = kwargs.get("provenances")
+        source_ref = kwargs.get("source_ref")
+        if provenances is not None:
+            if not isinstance(provenances, list):
+                return ToolResult.failure("KB_STORE_BAD_PARAMS", "provenances 必须是字符串数组")
+            cleaned: list = []
+            for value in provenances:
+                if not isinstance(value, str) or not value.strip():
+                    return ToolResult.failure("KB_STORE_BAD_PARAMS", "provenances 的每一项都必须是非空字符串")
+                cleaned.append(value.strip())
+            unique = list(dict.fromkeys(cleaned))
+            if not unique:
+                return ToolResult.failure("KB_STORE_BAD_PARAMS", "provenances 不得为空")
+            if len(unique) > 200:
+                return ToolResult.failure("KB_STORE_BAD_PARAMS", "provenances 一次最多 200 个")
+            provenances = unique
+        if source_ref is not None:
+            if not isinstance(source_ref, str) or not source_ref.strip():
+                return ToolResult.failure("KB_STORE_BAD_PARAMS", "source_ref 必须是非空字符串")
+            source_ref = source_ref.strip()
+        if provenances is None and source_ref is None:
+            return ToolResult.failure("KB_STORE_BAD_PARAMS", "至少提供 provenances 或 source_ref 之一")
+        try:
+            data = repo.lookup_items(provenances=provenances, source_ref=source_ref)
+            items = data.get("items") or []
+            return ToolResult.success(data, summary=f"查询到 {len(items)} 条知识条目")
+        except Exception as exc:  # noqa: BLE001
+            return _failure(exc)
+
+
 class StatsTool(Tool):
     spec = ToolSpec(
         name="kb_store_stats",
@@ -264,5 +323,6 @@ TOOLS = [
     VectorMetaTool(),
     LoadIndexTool(),
     UpsertEmbeddingsTool(),
+    LookupItemsTool(),
     StatsTool(),
 ]

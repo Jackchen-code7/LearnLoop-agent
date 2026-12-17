@@ -123,6 +123,7 @@ def test_kb_plugins_loaded_and_contract_registered(app, client):
         "kb_reindex": "kb.embed",
         "kb_search": "kb.search",
         "kb_ask": "kb.qa",
+        "kb_lookup_items": "kb.store",
     }
     for name, owner in expected_owners.items():
         assert tool_reg.resolve_tool(name) is not None, name
@@ -141,7 +142,7 @@ def test_kb_plugins_loaded_and_contract_registered(app, client):
     # 错误码目录（契约第六节）
     codes = known_codes()
     for code in (
-        "KB_STORE_NOT_FOUND", "KB_STORE_DB_FAILED",
+        "KB_STORE_NOT_FOUND", "KB_STORE_DB_FAILED", "KB_STORE_BAD_PARAMS",
         "KB_EMBED_EMPTY_CHUNKS", "KB_EMBED_BAD_PROVENANCE", "KB_EMBED_FAILED",
         "KB_SEARCH_EMPTY_QUERY", "KB_SEARCH_INDEX_EMPTY", "KB_SEARCH_EMBED_FAILED",
         "KB_QA_EMPTY_QUESTION", "KB_QA_LLM_FAILED", "KB_QA_COVERAGE_NONE",
@@ -286,6 +287,11 @@ def test_model_not_configured_degrades_readably(app, client):
         reindexed = _run("kb_reindex", force=True)
         assert not reindexed.ok
         assert reindexed.error_code == "KB_EMBED_FAILED"
+
+        # kb_lookup_items 是纯只读查询，不依赖向量模型：模型未配置也必须可用
+        looked = _run("kb_lookup_items", source_ref="mat-001")
+        assert looked.ok, looked.to_dict()
+        assert looked.data["items"] == []
 
     health = client.get("/api/health").get_json()
     model_item = health["checks"]["plugin_items"]["kb_embed_model"]
@@ -677,3 +683,83 @@ def test_web_source_ingest_idempotent_and_provenance_limit(app, stub_encoder):
     )
     assert not bad.ok
     assert bad.error_code == "KB_EMBED_BAD_PROVENANCE"
+
+
+# ---------------------------------------------------------------------------
+# 12. kb_lookup_items：按 provenance / source_ref 查询已有条目（W4 幂等复用）
+# ---------------------------------------------------------------------------
+def test_lookup_items_by_provenance_and_source_ref(app, stub_encoder):
+    first = _ingest(app)   # 3 条：mat-001#page=1..3
+    assert first.ok
+
+    with app.app_context():
+        listed = _run("kb_store_list_items", limit=10)
+        assert listed.ok
+    by_prov = {it["provenance"]: it["id"] for it in listed.data["items"]}
+    assert set(by_prov) == {"mat-001#page=1", "mat-001#page=2", "mat-001#page=3"}
+
+    # 按 provenance 批量：按输入顺序返回已命中的条目（未命中的不返回）
+    with app.app_context():
+        res = _run(
+            "kb_lookup_items",
+            provenances=["mat-001#page=3", "mat-001#page=1", "nope#page=9"],
+        )
+    assert res.ok, res.to_dict()
+    items = res.data["items"]
+    assert [it["provenance"] for it in items] == ["mat-001#page=3", "mat-001#page=1"]
+    assert items[0]["item_id"] == by_prov["mat-001#page=3"]
+    assert items[0]["source_ref"] == "mat-001"
+    assert items[0]["source_type"] == "document"
+    assert set(items[0]) == {"item_id", "provenance", "source_ref", "source_type"}
+
+    # 按 source_ref 查询（3 条）；与 provenances 组合时取交集
+    with app.app_context():
+        by_ref = _run("kb_lookup_items", source_ref="mat-001")
+        both = _run(
+            "kb_lookup_items", source_ref="mat-001",
+            provenances=["mat-001#page=2", "mat-001#page=9"],
+        )
+    assert by_ref.ok and len(by_ref.data["items"]) == 3
+    assert both.ok
+    assert [it["provenance"] for it in both.data["items"]] == ["mat-001#page=2"]
+
+    # 未命中 → 成功且空数组；查询为只读（条目数不变）
+    with app.app_context():
+        empty = _run("kb_lookup_items", provenances=["nope#x=1"])
+        stats = _run("kb_store_stats")
+    assert empty.ok and empty.data["items"] == []
+    assert stats.data["items"] == 3
+
+    # 参数校验：无参数 / 空列表 / 非数组 / 非字符串项 / 超过 200 个 / 空 source_ref
+    bad_cases = [
+        {},
+        {"provenances": []},
+        {"provenances": "x"},
+        {"provenances": [1]},
+        {"provenances": [""]},
+        {"provenances": [f"p#{i}" for i in range(201)]},
+        {"source_ref": ""},
+    ]
+    with app.app_context():
+        for kwargs in bad_cases:
+            bad = _run("kb_lookup_items", **kwargs)
+            assert not bad.ok, kwargs
+            assert bad.error_code == "KB_STORE_BAD_PARAMS", (kwargs, bad.to_dict())
+
+    # 幂等复用场景：新旧 provenance 混合写入后，用 lookup 找回所有条目的 item_id
+    chunks_again = [
+        {"text": "苹果 新条目", "provenance": "mat-001#page=4"},
+        {"text": "苹果 旧条目", "provenance": "mat-001#page=1"},
+    ]
+    second = _ingest(app, chunks=chunks_again)
+    assert second.ok
+    assert second.data["indexed"] == 1 and second.data["skipped"] == 1
+    with app.app_context():
+        looked = _run(
+            "kb_lookup_items",
+            provenances=["mat-001#page=4", "mat-001#page=1"],
+        )
+    assert looked.ok
+    ids = {it["provenance"]: it["item_id"] for it in looked.data["items"]}
+    assert ids["mat-001#page=4"] == second.data["item_ids"][0]
+    assert ids["mat-001#page=1"] == by_prov["mat-001#page=1"]

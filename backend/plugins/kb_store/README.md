@@ -5,7 +5,11 @@
 ## 负责什么
 
 - E5 数据表：`plg_kb_store_item`（条目）、`plg_kb_store_embedding`（向量）。
-- 内部工具（W1 契约 1.5 节，仅供组 kb 内通过 `resolve_tool` 调用）：
+- 对外只读工具（W1 契约 1.5 节）：`kb_lookup_items`
+  —— 按 `provenances`（1–200 个，按输入顺序返回已命中项）或 `source_ref` 查询已存在条目，
+  返回 `{items: [{item_id, provenance, source_ref, source_type}]}`；只读、幂等、不依赖向量模型。
+  供 W4 在联网来源重复写入（skipped）时找回 `item_id` 或按来源列举条目。
+- 内部工具（W1 契约 1.6 节，仅供组 kb 内通过 `resolve_tool` 调用）：
   `kb_store_write_items`、`kb_store_filter_new`、`kb_store_list_items`、`kb_store_get_item`、
   `kb_store_all_items`、`kb_store_vector_meta`、`kb_store_load_index`、
   `kb_store_upsert_embeddings`、`kb_store_stats`。
@@ -14,7 +18,7 @@
 
 ## 扩展点
 
-E1（内部工具）、E5（两张表）、E6（`KB_STORE_*`）、E9（健康项 `kb_store`）。
+E1（对外只读工具 `kb_lookup_items` + 内部工具）、E5（两张表）、E6（`KB_STORE_*`）、E9（健康项 `kb_store`）。
 
 ## 依赖
 
