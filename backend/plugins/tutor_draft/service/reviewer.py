@@ -26,6 +26,7 @@ def check_draft(step: dict, body: str) -> dict:
     action = str((step or {}).get("action") or "").strip()
     deliverable = str((step or {}).get("deliverable") or "").strip()
     points = (step or {}).get("knowledge_points") or []
+    web_sources = [w for w in ((step or {}).get("web_sources") or []) if isinstance(w, dict)]
 
     problems: list[str] = []
     if not text:
@@ -45,6 +46,8 @@ def check_draft(step: dict, body: str) -> dict:
         questions.append(f"你是否完整回答了步骤要求「{_short(action)}」？")
     if points:
         questions.append("你的作答是否说明了所依据的知识点出处？")
+    elif web_sources:
+        questions.append("本步骤关联的是联网搜索参考（未写入知识库知识点），你是否核对了来源链接？")
     else:
         questions.append("本步骤在知识库中暂无覆盖，你能否补充自己的依据或向老师确认？")
     questions.append("请自查：你的结论、推导过程与最终表述是否一致？")

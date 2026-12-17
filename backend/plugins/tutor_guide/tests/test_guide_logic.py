@@ -9,8 +9,7 @@ _BACKEND = Path(__file__).resolve().parents[3]
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
-from plugins.tutor_guide.service import guide as guide_service
-from plugins.tutor_guide.service import weakpoints
+from plugins.tutor_guide.service import guide_rules as guide_service
 from plugins.tutor_guide.service.errors import TutorGuideError
 
 
@@ -60,9 +59,24 @@ def test_build_l1_content_without_steps_falls_back_to_items():
     assert "知识库暂无覆盖" in text
 
 
-def test_expose_weakpoints_requires_dependency(monkeypatch):
-    monkeypatch.setattr(weakpoints.store, "list_weakpoints", lambda since=None: [])
-    monkeypatch.setattr(weakpoints, "resolve_tool", lambda _name: None)
+def test_build_l1_content_shows_web_reference():
+    assignment = {"title": "物理作业", "parsed": {"items": ["解释牛顿第二定律"], "constraints": []}}
+    steps = [
+        {
+            "seq": 1,
+            "action": "解释牛顿第二定律",
+            "deliverable": "一段书面解释",
+            "knowledge_points": [],
+            "web_sources": [{"title": "牛顿定律", "url": "https://example.com/a"}],
+            "covered": True,
+        }
+    ]
+    text = guide_service.build_l1_content(assignment, steps)
+    assert "联网参考：牛顿定律（https://example.com/a）" in text
+    assert "知识库暂无覆盖" not in text
+
+
+def test_bad_level_raises():
     with pytest.raises(TutorGuideError) as exc:
-        weakpoints.expose_weakpoints()
-    assert exc.value.code == "TUTOR_GUIDE_WEAKPOINT_FAILED"
+        guide_service.level_rules("L9")
+    assert exc.value.code == "TUTOR_GUIDE_BAD_LEVEL"

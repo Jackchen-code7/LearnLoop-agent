@@ -10,6 +10,8 @@ _PLAN_ERRORS = [
     "TUTOR_PLAN_ASSIGNMENT_NOT_FOUND",
     "TUTOR_PLAN_STEP_NOT_FOUND",
     "TUTOR_PLAN_KB_UNAVAILABLE",
+    "TUTOR_PLAN_WEB_SEARCH_FAILED",
+    "TUTOR_PLAN_KB_EXPAND_FAILED",
     "TUTOR_PLAN_DB_FAILED",
     "INTERNAL",
 ]
@@ -26,7 +28,7 @@ class PlanStepsTool(Tool):
         name="tutor_plan_steps",
         description=(
             "把已解析的作业要求拆成步骤，并逐步调用 kb_search 关联知识点与出处，返回步骤清单与覆盖自检。"
-            "提交作业后需要拆解步骤时调用；找不到知识点时步骤标记 covered=false，不编造出处。"
+            "作业开启联网搜索/知识库扩充开关时，空命中步骤会调用平台联网搜索并按需写入知识库（不编造出处）。"
         ),
         schema={
             "type": "object",
@@ -64,7 +66,7 @@ class PlanStepsTool(Tool):
 class GetStepsTool(Tool):
     spec = ToolSpec(
         name="tutor_plan_get_steps",
-        description="【作业辅导组内】读取某作业的全部步骤（含知识点与覆盖状态）。",
+        description="【作业辅导组内】读取某作业的全部步骤（含知识点、覆盖状态与联网来源）。",
         schema={
             "type": "object",
             "properties": {"assignment_id": {"type": "string", "description": "作业 id"}},
