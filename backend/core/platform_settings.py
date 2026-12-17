@@ -5,7 +5,7 @@
   - 设置页只显示插件配置，平台自身的配置只能手改 JSON（文档与实现不一致）；
   - 改了配置却没有统一的校验与生效提示。
 
-因此平台以**同一个契约**注册四组设置：model / budget / log / storage。
+因此平台以**同一个契约**注册五组设置：model / budget / log / storage / search。
 与插件的唯一差别是允许使用保留分组名（`allow_reserved=True`），
 其余校验、渲染、落盘路径完全一致。
 """
@@ -31,6 +31,9 @@ def _on_change(changed: dict) -> list[str]:
 
     if "log.level" in changed:
         notes.append("日志级别已保存，重启后端后生效")
+
+    if any(key.startswith("search.") for key in changed):
+        notes.append("联网搜索设置已更新，立即生效")
 
     return notes
 
@@ -115,7 +118,62 @@ STORAGE_SETTINGS = SettingsContribution(
     on_change=_on_change,
 )
 
-ALL = (MODEL_SETTINGS, BUDGET_SETTINGS, LOG_SETTINGS, STORAGE_SETTINGS)
+def _check_search() -> list[dict]:
+    """联网搜索连通性检查：真实发起一次搜索。
+
+    注意：DeepSeek Search API 仅在成功且返回非空结果时计费；无结果不计费。
+    """
+    from core.errors import DomainError
+    from infra.web_search import web_search, web_search_available
+
+    if not web_search_available():
+        return [{
+            "name": "联网搜索",
+            "ok": False,
+            "detail": "未开启或未配置：把 search.provider 设为 deepseek，并确认 MKAP_LLM_API_KEY 已配置",
+        }]
+    try:
+        result = web_search("连通性测试", top_k=1)
+        count = len(result.get("results") or [])
+        return [{
+            "name": "联网搜索",
+            "ok": True,
+            "detail": f"已连通，返回 {count} 条结果",
+        }]
+    except DomainError as exc:
+        return [{"name": "联网搜索", "ok": False, "detail": exc.message}]
+
+
+SEARCH_SETTINGS = SettingsContribution(
+    group=SettingsGroup(
+        key="search",
+        label="联网搜索",
+        note="默认关闭（off）；设为 deepseek 后复用 MKAP_LLM_API_KEY 与模型服务地址",
+        order=50,
+    ),
+    fields={
+        "search.provider": {
+            "type": str, "choices": ["off", "deepseek"],
+            "label": "搜索供应商（off=关闭，deepseek=DeepSeek Search API）",
+        },
+        "search.base_url": {
+            "type": str, "allow_empty": True, "pattern": r"^https?://",
+            "label": "搜索接口地址（留空=由 model.llm_base_url 推导）",
+        },
+        "search.max_results": {"type": int, "min": 1, "max": 50, "label": "结果数上限"},
+        "search.timeout_ms": {"type": int, "min": 1000, "max": 60000, "label": "超时（毫秒）"},
+    },
+    defaults={
+        "search.provider": "off",
+        "search.base_url": "",
+        "search.max_results": 8,
+        "search.timeout_ms": 15000,
+    },
+    check=_check_search,
+    on_change=_on_change,
+)
+
+ALL = (MODEL_SETTINGS, BUDGET_SETTINGS, LOG_SETTINGS, STORAGE_SETTINGS, SEARCH_SETTINGS)
 
 
 def bootstrap() -> list[str]:

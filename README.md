@@ -79,7 +79,7 @@ npm run dev                        # http://127.0.0.1:5173
 | --- | --- |
 | `GET /api/health` | `status = ok`，`checks.plugins.summary.enabled = 9` |
 | 前端侧栏 | 三个平台页 + 3 个组入口（空白功能 A / 依赖链演示 / 示例页），无分组标题 |
-| 设置页 | 含平台三组（模型服务 / 预算与上限 / 运行日志）与插件两组（demo.settings / demo.full） |
+| 设置页 | 含平台五组（模型服务 / 预算与上限 / 运行日志 / 文件存储 / 联网搜索）与插件两组（demo.settings / demo.full） |
 | 平台总览页 | 9 个插件状态均为 `enabled`；有前端路由的插件显示「打开页面 →」入口 |
 
 > 涉及模型调用的能力（`llm_chat`）须在 `backend/.env` 中配置 `MKAP_LLM_API_KEY`。

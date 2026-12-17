@@ -86,6 +86,8 @@ CORE_ERRORS: dict[str, ErrorInfo] = {
     "NO_TASK_TYPE": ErrorInfo(CAT_INPUT, "任务类型未注册，无法执行"),
     "BAD_ARGS": ErrorInfo(CAT_INPUT, "工具入参与其声明不一致"),
     "PROVIDER_UNREACHABLE": ErrorInfo(CAT_CAPABILITY, "模型服务调用失败，请检查密钥、余额、地址与模型名"),
+    "WEB_SEARCH_UNAVAILABLE": ErrorInfo(CAT_CAPABILITY, "联网搜索未开启或未配置：在设置页开启 search.provider 并配置模型密钥"),
+    "WEB_SEARCH_FAILED": ErrorInfo(CAT_INTERNAL, "联网搜索失败，请稍后重试"),
     "TIMEOUT": ErrorInfo(CAT_INTERNAL, "处理超时，请稍后重试或缩小输入规模"),
     "INTERNAL": ErrorInfo(CAT_INTERNAL, "处理过程中出现未预期错误，请重试；若持续出现请查看后端日志"),
     "EXEC_ERROR": ErrorInfo(CAT_INTERNAL, "任务执行异常终止，可尝试续跑"),

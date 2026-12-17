@@ -53,6 +53,8 @@ __all__ = [
     "save_upload", "file_path", "delete_upload", "create_task",
     # 模型
     "llm_chat", "llm_available",
+    # 联网搜索
+    "web_search", "web_search_available",
     # 注册表只读查询（写只能通过 manifest 声明）
     "resolve_tool", "list_tools",
     # 编排（决策脚本）
@@ -182,6 +184,27 @@ def llm_available() -> bool:
     from config import secrets
 
     return bool(secrets.configured().get("llm_api_key"))
+
+
+def web_search(query: str, top_k: int | None = None) -> dict:
+    """联网搜索（DeepSeek Search API）。
+
+    返回 {"results": [{title, url, snippet, summary, published_at}]}。
+    需在设置页把 search.provider 设为 deepseek；密钥复用 MKAP_LLM_API_KEY。
+    失败抛 DomainError：WEB_SEARCH_UNAVAILABLE（未开启/无密钥/鉴权失败）、
+    WEB_SEARCH_FAILED（网络/超时/服务错误）、BAD_PARAMS（query 为空）。
+    空结果是合法结果（results 为空数组），不是错误。
+    """
+    from infra.web_search import web_search as _impl
+
+    return _impl(query, top_k=top_k)
+
+
+def web_search_available() -> bool:
+    """联网搜索是否已显式开启且具备可用配置。"""
+    from infra.web_search import web_search_available as _impl
+
+    return _impl()
 
 
 def llm_chat(messages: list, tools: list | None = None, **kwargs):

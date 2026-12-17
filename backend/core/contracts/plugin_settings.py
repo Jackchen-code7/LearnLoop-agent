@@ -4,7 +4,7 @@
 关键约束（写进公约，违反即拒绝加载）：
 
   1. 设置键必须形如 `<group>.<field>`，`group` 由插件声明且全局唯一；
-     **不得占用保留组**（server / ui / plugins / model / budget / log）。
+     **不得占用保留组**（server / ui / plugins / model / budget / log / storage / search）。
   2. 插件只能声明自己的字段，不能读取或修改别人的字段。
   3. 密钥不走这里——密钥只在 `.env`，设置接口只回传"是否已配置"。
   4. 写入前必须校验：字段级（类型/范围/枚举）+ 插件级 validate 钩子 + 连通性 check 钩子。
@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 # 平台保留组：插件不得占用（否则设置页分组会撞车）
-RESERVED_GROUPS = ("server", "ui", "plugins", "model", "budget", "log")
+RESERVED_GROUPS = ("server", "ui", "plugins", "model", "budget", "log", "storage", "search")
 
 
 @dataclass
