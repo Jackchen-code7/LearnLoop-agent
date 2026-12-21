@@ -8,5 +8,8 @@ MANIFEST = {
     "group": "ingest",
     "order": 160,
     "requires": ["ingest.parse"],
-    "entries": {"errors": "errors.py:ERRORS"},
+    "entries": {
+        "errors": "errors.py:ERRORS",
+        "tools": "tools.py:TOOLS",
+    },
 }
