@@ -16,7 +16,10 @@ class IngestDecider:
     def decide(self, ctx):
         last = ctx.observations[-1] if ctx.observations else None
         if last is None:
-            row = store.begin(self.file_id, ctx.task_id)
+            try:
+                row = store.begin(self.file_id, ctx.task_id)
+            except DomainError as exc:
+                raise RuntimeError(f"{exc.code}: {exc.message}") from exc
             if not row.chunk_count:
                 return tool_decision("ingest_parse", {"file_id": row.file_id}, "提取文档文字与位置")
         else:

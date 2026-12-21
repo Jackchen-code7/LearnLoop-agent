@@ -263,3 +263,28 @@ class TestMaterials:
         assert "氧气" in hit["text"]
         assert hit["source_type"] == "document" and hit["source_ref"] == row["material_id"]
         assert hit["provenance"] == material["chunks"][0]["provenance"]
+
+
+    def test_long_filename_and_queue_failure(self, client, monkeypatch):
+        from infra.runner import runner
+
+        def offline(_task_id):
+            raise RuntimeError("queue offline")
+
+        monkeypatch.setattr(runner, "submit", offline)
+        name = "资料" * 70 + ".txt"
+        response = client.post(ROOT + "/upload", data={"file": (io.BytesIO(b"text"), name)})
+        assert response.status_code == 503
+        assert response.get_json()["code"] == "EXEC_ERROR"
+        item = client.get(ROOT + "/materials").get_json()["data"]["items"][0]
+        assert len(item["title"]) <= 120 and len(item["title"].encode()) <= 255
+        assert item["title"].startswith("资料") and item["form"] == "txt"
+        assert item["state"] == "failed" and item["reason"]
+        assert client.get("/api/files/" + item["file_id"]).data == b"text"
+
+    def test_task_center_reports_missing_file(self, client, execute):
+        job = {"type": "ingest_document", "params": {"file_id": "missing"}}
+        task_id = client.post("/api/tasks", json=job).get_json()["data"]["id"]
+        assert not execute(task_id)["ok"]
+        task = client.get(f"/api/tasks/{task_id}").get_json()["data"]
+        assert task["state"] == "FAILED" and "INGEST_FILE_MISSING" in task["result"]["summary"]

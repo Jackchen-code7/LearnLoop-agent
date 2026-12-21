@@ -25,10 +25,16 @@ def upload():
     file = request.files.get("file")
     if file is None or not file.filename:
         return _fail("INGEST_FILE_MISSING", "请选择要上传的文件")
+    filename = file.filename.replace("\\", "/").split("/")[-1].strip()
+    suffix = Path(filename).suffix
     allowed = get_setting("ingest.allowed_forms", "")
-    forms = {name.strip().lower().lstrip(".") for name in allowed.split(",")}
-    if Path(file.filename).suffix[1:].lower() not in forms:
+    forms = {name.strip().lower().lstrip(".") for name in allowed.split(",") if name.strip()}
+    if not suffix or suffix[1:].lower() not in forms:
         return _fail("INGEST_UNSUPPORTED_FORM", f"文件格式未启用，请选择以下格式的文件：{allowed}")
+    # 同时满足平台的 120 字符上限和文件系统的 255 字节上限，保留扩展名。
+    stem = Path(filename).stem[:120 - len(suffix)]
+    stem_bytes = stem.encode("utf-8")[:255 - len(suffix.encode("utf-8"))]
+    file.filename = stem_bytes.decode("utf-8", errors="ignore") + suffix
     try:
         meta = save_upload(file)
     except DomainError as exc:
@@ -43,8 +49,17 @@ def upload():
         task_id = create_task("ingest_document", {"file_id": file_id})
     except Exception as exc:
         db.session.rollback()
-        if db.session.get(Material, file_id) is None:
+        persisted = db.session.get(Material, file_id)
+        if persisted is None:
             delete_upload(file_id)
+        elif persisted.state == "queued" and not persisted.task_id:
+            # create_task 先提交再投递，队列异常时保留原文件供重试。
+            persisted.state = "failed"
+            persisted.error_code = "EXEC_ERROR"
+            persisted.reason = "任务未能入队，请在资料列表中重新入库"
+            db.session.commit()
+            get_logger("ingest.entry").exception("资料任务投递失败")
+            return _fail(persisted.error_code, persisted.reason, 503)
         if isinstance(exc, DomainError):
             return _fail(exc.code, exc.message, 503)
         get_logger("ingest.entry").exception("无法提交资料任务")
