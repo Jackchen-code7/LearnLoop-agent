@@ -37,8 +37,14 @@ class ChunkTool(Tool):
         if not isinstance(file_id, str) or not file_id.strip() or "#" in file_id:
             return ToolResult.failure("INGEST_FILE_MISSING", "请提供正确的上传文件标识")
         try:
-            blocks = kwargs.get("chunks")
-            if "chunks" not in kwargs:
+            # 同一入库任务的前一步已完成解析。通过任务上下文传递原文，
+            # 避免把整份文档再放进工具参数、事件历史及任务轨迹。
+            cached = getattr(ctx, "ingest_parsed", None)
+            if "chunks" in kwargs:
+                blocks = kwargs["chunks"]
+            elif cached is not None and ctx.params.get("file_id") == file_id:
+                blocks = cached["blocks"]
+            else:
                 parsed = resolve_tool("ingest_parse").run(None, file_id=file_id)
                 if not parsed.ok:
                     return parsed

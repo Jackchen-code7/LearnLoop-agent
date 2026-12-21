@@ -1,6 +1,7 @@
 """W2 交接契约。可从 backend 执行 python -m pytest tests/contract_ingest.py。"""
 
 import io
+import json
 
 import pytest
 
@@ -111,6 +112,8 @@ class TestDocumentTask:
             turns = client.get(f"/api/tasks/{task_id}/turns").get_json()["data"]["items"]
             expected = ["ingest_parse", "ingest_chunk", "kb_ingest_chunks"] if attempt == 0 else []
             assert [turn["tool"] for turn in turns] == expected
+            if turns:
+                assert json.loads(turns[1]["input"]) == {"file_id": file_id}
         assert invoke(app, "kb_store_stats").data["items"] == 1
 
 

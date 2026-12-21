@@ -31,15 +31,15 @@ class IngestDecider:
                 raise RuntimeError(last.brief)
 
             if last.tool == "ingest_parse":
-                parsed = ctx.ingest_parsed
-                row.warnings = parsed["warnings"]
+                row.warnings = ctx.ingest_parsed["warnings"]
                 db.session.commit()
                 return tool_decision(
-                    "ingest_chunk", {"file_id": row.file_id, "chunks": parsed["blocks"]},
+                    "ingest_chunk", {"file_id": row.file_id},
                     "清洗文本并构造带出处的分块",
                 )
             if last.tool == "ingest_chunk":
                 store.save_chunks(row, *ctx.ingest_chunked)
+                del ctx.ingest_parsed, ctx.ingest_chunked
             if last.tool == "kb_ingest_chunks":
                 row.indexed_count += self.sent
                 db.session.commit()
