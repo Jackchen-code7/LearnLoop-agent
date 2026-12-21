@@ -18,6 +18,7 @@ class Material(db.Model):
     reason = db.Column(db.Text)
     warnings = db.Column(db.JSON, nullable=False, default=list)
     chunk_count = db.Column(db.Integer, nullable=False, default=0)
+    indexed_count = db.Column(db.Integer, nullable=False, default=0)
     created_at = db.Column(db.DateTime, default=utcnow, nullable=False, index=True)
 
 

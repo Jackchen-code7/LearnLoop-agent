@@ -93,3 +93,22 @@ class TestChunk:
         assert first.ok and first.data["indexed"] == 3
         again = invoke(app, "kb_ingest_chunks", **params)
         assert again.ok and again.data["indexed"] == 0 and again.data["skipped"] == 3
+
+
+class TestDocumentTask:
+    def test_task_center_reuses_file_and_w1(self, app, client, execute, monkeypatch):
+        from .test_contract_kb import _fake_encode_documents, _plugin_module
+
+        encoder = _plugin_module("kb_ingest_chunks", "service.encoder")
+        monkeypatch.setattr(encoder, "encode_documents", _fake_encode_documents)
+        file_id = upload_file(app, "食品.txt", "香蕉和苹果".encode())
+        payload = {"type": "ingest_document", "params": {"file_id": file_id}}
+        for attempt in range(2):
+            task_id = client.post("/api/tasks", json=payload).get_json()["data"]["id"]
+            assert execute(task_id)["state"] == "SUCCEEDED"
+            task = client.get(f"/api/tasks/{task_id}").get_json()["data"]
+            assert "1 个知识块" in task["result"]["summary"]
+            turns = client.get(f"/api/tasks/{task_id}/turns").get_json()["data"]["items"]
+            expected = ["ingest_parse", "ingest_chunk", "kb_ingest_chunks"] if attempt == 0 else []
+            assert [turn["tool"] for turn in turns] == expected
+        assert invoke(app, "kb_store_stats").data["items"] == 1

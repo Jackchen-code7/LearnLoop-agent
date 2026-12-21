@@ -12,6 +12,7 @@ MANIFEST = {
     "order": 170,
     "entries": {
         "models": "models.py:MODELS",
+        "tasks": "tasks.py:TASKS",
         "health": "health.py:ITEMS",
     },
 }
