@@ -11,5 +11,6 @@ MANIFEST = {
     "entries": {
         "errors": "errors.py:ERRORS",
         "settings": "settings.py:SETTINGS",
+        "tools": "tools.py:TOOLS",
     },
 }
