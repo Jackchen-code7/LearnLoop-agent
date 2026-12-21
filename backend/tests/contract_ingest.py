@@ -58,3 +58,38 @@ class TestParse:
         file_id = upload_file(app, "笔记.txt", b"hello")
         result = invoke(app, "ingest_parse", file_id=file_id)
         assert result.error_code == "INGEST_UNSUPPORTED_FORM"
+
+
+class TestChunk:
+    def test_with_and_without_parsed_input(self, app):
+        file_id = upload_file(app, "讲义.md", "动物\n\n草原\n\n森林".encode())
+        parsed = invoke(app, "ingest_parse", file_id=file_id)
+        direct = invoke(app, "ingest_chunk", file_id=file_id, chunks=parsed.data["blocks"])
+        automatic = invoke(app, "ingest_chunk", file_id=file_id)
+        assert direct.ok and direct.data == automatic.data
+        assert direct.data == {
+            "count": 1,
+            "chunks": [{"text": "动物\n\n草原\n\n森林", "provenance": f"{file_id}#para=1"}],
+        }
+        invalid = invoke(app, "ingest_chunk", file_id=file_id, chunks=[{"text": "没有位置"}])
+        assert invalid.error_code == "INGEST_CHUNK_FAILED"
+        empty = invoke(app, "ingest_chunk", file_id=file_id, chunks=[])
+        assert empty.error_code == "INGEST_EMPTY_CONTENT"
+        assert invoke(app, "ingest_chunk", file_id="missing").error_code == "INGEST_FILE_MISSING"
+
+    def test_w1_keeps_long_page_continuations(self, app, monkeypatch):
+        from .test_contract_kb import _fake_encode_documents, _plugin_module
+
+        encoder = _plugin_module("kb_ingest_chunks", "service.encoder")
+        monkeypatch.setattr(encoder, "encode_documents", _fake_encode_documents)
+        patch = {"ingest.chunk_target_chars": 5, "ingest.chunk_max_chars": 5}
+        assert not settings_reg.apply_patch(patch)[1]
+        file_id = upload_file(app, "讲义.txt", b"test")
+        blocks = [{"text": "苹果和香蕉都是水果。量子物理", "provenance": f"{file_id}#page=7"}]
+        result = invoke(app, "ingest_chunk", file_id=file_id, chunks=blocks)
+        assert result.ok and result.data["count"] == 3
+        params = dict(material_ref=file_id, source_type="document", chunks=result.data["chunks"])
+        first = invoke(app, "kb_ingest_chunks", **params)
+        assert first.ok and first.data["indexed"] == 3
+        again = invoke(app, "kb_ingest_chunks", **params)
+        assert again.ok and again.data["indexed"] == 0 and again.data["skipped"] == 3
