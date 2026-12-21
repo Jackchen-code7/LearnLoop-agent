@@ -75,3 +75,21 @@ def pack(passages, target: int, maximum: int):
             pending = Passage(part, passage.unit, passage.start, passage.end)
     if pending:
         yield pending
+
+
+def build_chunks(file_id, blocks, target, maximum):
+    """W1 以出处为唯一键，只接受 page/para 整数。续块另编号，原位置独立保留。"""
+    passages = clean_blocks(blocks)
+    next_para = 1 + max((row.end for row in passages if row.unit == "para"), default=0)
+    seen = set()
+    chunks = []
+    locations = []
+    for row in pack(passages, target, maximum):
+        key = f"{row.unit}={row.start}"
+        if key in seen:
+            key = f"para={next_para}"
+            next_para += 1
+        seen.add(key)
+        chunks.append({"text": row.text, "provenance": f"{file_id}#{key}"})
+        locations.append({"unit": row.unit, "start": row.start, "end": row.end})
+    return chunks, locations

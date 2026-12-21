@@ -34,3 +34,18 @@ def test_long_page_preserves_every_character(target, maximum):
     result = list(pack([Passage(text, "page", 3, 3)], target, maximum))
     assert "".join(row.text for row in result) == text
     assert all(0 < len(row.text) <= maximum and row.start == 3 for row in result)
+
+
+def test_continuations_have_stable_unique_w1_keys():
+    from plugins.ingest_chunk.service.chunker import build_chunks
+
+    blocks = [
+        {"text": "123456789", "provenance": "doc#page=2"},
+        {"text": "abc", "provenance": "doc#para=1"},
+    ]
+    chunks, locations = build_chunks("doc", blocks, 4, 4)
+    assert [item["provenance"] for item in chunks] == [
+        "doc#page=2", "doc#para=2", "doc#para=3", "doc#para=1",
+    ]
+    assert locations[:3] == [{"unit": "page", "start": 2, "end": 2}] * 3
+    assert build_chunks("doc", blocks, 4, 4) == (chunks, locations)
