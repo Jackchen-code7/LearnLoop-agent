@@ -176,3 +176,87 @@ class TestMaterials:
         from core.host import db
         with app.app_context():
             assert db.session.execute(db.text("SELECT count(*) FROM plg_ingest_chunk")).scalar() == 0
+
+
+    def test_group_and_task_contract(self, client):
+        from core.errors import known_codes
+        from core.registry import tasks, tools
+
+        groups = client.get("/api/platform/groups").get_json()["data"]["items"]
+        group = next(g for g in groups if g["key"] == "ingest")
+        assert group["entry"] == "ingest.entry" and group["state"] == "enabled"
+        assert {p["id"] for p in group["members"]} == {"ingest.parse", "ingest.chunk", "ingest.entry"}
+        assert tools.registry().owner_of("ingest_parse") == "ingest.parse"
+        assert tools.registry().owner_of("ingest_chunk") == "ingest.chunk"
+        task = tasks.registry().get("ingest_document")
+        assert task.owner == "ingest.entry" and task.params_schema["required"] == ["file_id"]
+        assert set(known_codes()) >= {
+            "INGEST_FILE_MISSING", "INGEST_UNSUPPORTED_FORM", "INGEST_PARSE_FAILED",
+            "INGEST_EMPTY_CONTENT", "INGEST_CHUNK_FAILED",
+        }
+
+    def test_abort_while_queued(self, client):
+        row = submit(client, "未执行.txt", b"abort")
+        response = client.post(f"/api/tasks/{row['task_id']}/abort")
+        assert response.status_code == 200
+        item = detail(client, row["material_id"])
+        assert item["state"] == "failed" and item["error_code"] == "ABORTED"
+        assert client.delete(ROOT + "/materials/" + row["material_id"]).status_code == 200
+
+    def test_second_batch_failure_and_retry(self, app, client, execute, monkeypatch):
+        from core.host import ToolResult
+        from .test_contract_kb import _fake_encode_documents, _plugin_module
+
+        encoder = _plugin_module("kb_ingest_chunks", "service.encoder")
+        monkeypatch.setattr(encoder, "encode_documents", _fake_encode_documents)
+        patch = {"ingest.chunk_target_chars": 1, "ingest.chunk_max_chars": 1}
+        assert not settings_reg.apply_patch(patch)[1]
+        original = resolve_tool("kb_ingest_chunks").run
+        batches = []
+
+        def fail_second_batch(ctx, **kwargs):
+            batches.append(kwargs["chunks"])
+            assert kwargs["source_type"] == "document"
+            assert kwargs["material_ref"] == row["material_id"]
+            if len(batches) == 2:
+                return ToolResult.failure("KB_EMBED_FAILED", "测试中断")
+            return original(ctx, **kwargs)
+
+        monkeypatch.setattr(resolve_tool("kb_ingest_chunks"), "run", fail_second_batch)
+        row = submit(client, "文稿.txt", b"x" * 35)
+        assert not execute(row["task_id"])["ok"]
+        item = detail(client, row["material_id"])
+        assert item["reason"] == "测试中断"
+        assert item["indexed_count"] == 32 and item["chunk_count"] == 35
+        # 修改设置后重试仍沿用已存块，避免 W1 的出处判重丢掉续块。
+        assert not settings_reg.apply_patch({"ingest.chunk_max_chars": 50})[1]
+        payload = {"type": "ingest_document", "params": {"file_id": row["file_id"]}}
+        retry = client.post("/api/tasks", json=payload).get_json()["data"]
+        assert execute(retry["id"])["state"] == "SUCCEEDED"
+        assert len(batches) == 3 and batches[1] == batches[2]
+        assert invoke(app, "kb_store_stats").data["items"] == 35
+        assert detail(client, row["material_id"])["indexed_count"] == 35
+
+    @pytest.mark.slow
+    def test_docx_to_real_kb(self, client, execute):
+        import os
+
+        docx = pytest.importorskip("docx")
+        model_dir = os.environ.get("KB_TEST_MODEL_DIR")
+        if not model_dir:
+            pytest.skip("设置 KB_TEST_MODEL_DIR 后验证真实向量检索")
+        assert not settings_reg.apply_patch({"kb.embedding_dir": model_dir})[1]
+        doc = docx.Document()
+        doc.add_heading("光合作用", level=1)
+        doc.add_paragraph("绿色植物吸收光能，将水和二氧化碳转化为有机物并释放氧气。")
+        data = io.BytesIO()
+        doc.save(data)
+        row = submit(client, "生物课件.docx", data.getvalue())
+        assert execute(row["task_id"])["state"] == "SUCCEEDED"
+        material = detail(client, row["material_id"])
+        assert material["state"] == "indexed" and material["chunk_count"] == 1
+        response = client.post("/api/plugins/kb.entry/search", json={"query": "光合作用释放什么气体"})
+        hit = response.get_json()["data"]["hits"][0]
+        assert "氧气" in hit["text"]
+        assert hit["source_type"] == "document" and hit["source_ref"] == row["material_id"]
+        assert hit["provenance"] == material["chunks"][0]["provenance"]
