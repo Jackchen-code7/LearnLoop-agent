@@ -34,3 +34,44 @@ def clean_blocks(blocks: list) -> list[Passage]:
     if not result:
         raise DomainError("INGEST_EMPTY_CONTENT")
     return result
+
+
+_BREAK = re.compile(r"[。！？；.!?;\n ]")
+
+
+def _pieces(text, target, maximum):
+    """优先在目标附近的句末换块。连续长串用字符边界兜底。"""
+    start = 0
+    while len(text) - start > maximum:
+        cut = start + target
+        lower = start + max(1, target // 2) - 1
+        upper = start + min(maximum, target + target // 2)
+        boundaries = (match.end() for match in _BREAK.finditer(text, lower, upper))
+        end = min(boundaries, key=lambda pos: abs(pos - cut), default=cut)
+        part = text[start:end].strip()
+        if part:
+            yield part
+        start = end
+    if last := text[start:].strip():
+        yield last
+
+
+def pack(passages, target: int, maximum: int):
+    if not 0 < target <= maximum:
+        raise DomainError("INGEST_CHUNK_FAILED", "请将目标长度设为 1 到硬上限之间的整数")
+
+    pending = None
+    for passage in passages:
+        for part in _pieces(passage.text, target, maximum):
+            # 页面是独立的定位单位，跨页合并会让知识库引用偏离原文。
+            if (pending and pending.unit == passage.unit == "para"
+                    and passage.start == pending.end + 1
+                    and len(pending.text) + 2 + len(part) <= target):
+                pending.text += "\n\n" + part
+                pending.end = passage.end
+                continue
+            if pending:
+                yield pending
+            pending = Passage(part, passage.unit, passage.start, passage.end)
+    if pending:
+        yield pending
