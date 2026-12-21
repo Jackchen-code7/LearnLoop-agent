@@ -13,6 +13,7 @@ MANIFEST = {
     "entries": {
         "models": "models.py:MODELS",
         "tasks": "tasks.py:TASKS",
+        "api": "api.py:bp",
         "health": "health.py:ITEMS",
     },
 }

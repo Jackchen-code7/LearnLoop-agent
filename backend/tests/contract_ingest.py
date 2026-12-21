@@ -112,3 +112,67 @@ class TestDocumentTask:
             expected = ["ingest_parse", "ingest_chunk", "kb_ingest_chunks"] if attempt == 0 else []
             assert [turn["tool"] for turn in turns] == expected
         assert invoke(app, "kb_store_stats").data["items"] == 1
+
+
+ROOT = "/api/plugins/ingest"
+
+
+def submit(client, name, data):
+    response = client.post(ROOT + "/upload", data={"file": (io.BytesIO(data), name)})
+    assert response.status_code == 202, response.get_json()
+    return response.get_json()["data"]
+
+
+def detail(client, material_id):
+    return client.get(f"{ROOT}/materials/{material_id}").get_json()["data"]
+
+
+class TestMaterials:
+    def test_upload_validation(self, app, client):
+        for files, code in [
+            ({}, "INGEST_FILE_MISSING"),
+            ({"file": (io.BytesIO(b""), "empty.txt")}, "INGEST_EMPTY_CONTENT"),
+            ({"file": (io.BytesIO(b"x"), "data.xlsx")}, "INGEST_UNSUPPORTED_FORM"),
+        ]:
+            response = client.post(ROOT + "/upload", data=files)
+            assert response.status_code == 400
+            assert response.get_json()["code"] == code
+        assert client.get(ROOT + "/materials?limit=0").status_code == 400
+        assert client.get(ROOT + "/materials").get_json()["data"]["total"] == 0
+
+    def test_failed_file_and_deletion(self, client, execute):
+        row = submit(client, "损坏.docx", b"broken")
+        url = ROOT + "/materials/" + row["material_id"]
+        assert client.delete(url).status_code == 409
+        assert not execute(row["task_id"])["ok"]
+        material = detail(client, row["material_id"])
+        assert material["error_code"] == "INGEST_PARSE_FAILED" and material["reason"]
+        assert material["state"] == "failed" and material["chunks"] == []
+        assert client.delete(url).status_code == 200
+        assert client.get(url).status_code == client.delete(url).status_code == 404
+
+    def test_chunk_preview_and_retry_after_model_setup(self, app, client, execute, monkeypatch):
+        from .test_contract_kb import _fake_encode_documents, _plugin_module
+
+        row = submit(client, "实验记录.txt", "苹果富含维生素".encode())
+        assert not execute(row["task_id"])["ok"]
+        first = detail(client, row["material_id"])
+        assert first["error_code"] == "KB_EMBED_FAILED" and "kb.embedding_dir" in first["reason"]
+        assert first["chunks"][0]["text"] == "苹果富含维生素"
+        assert first["chunks"][0]["location"] == {"unit": "para", "start": 1, "end": 1}
+        encoder = _plugin_module("kb_ingest_chunks", "service.encoder")
+        monkeypatch.setattr(encoder, "encode_documents", _fake_encode_documents)
+        payload = {"type": "ingest_document", "params": {"file_id": row["file_id"]}}
+        task_id = client.post("/api/tasks", json=payload).get_json()["data"]["id"]
+        assert execute(task_id)["state"] == "SUCCEEDED"
+        item = client.get(ROOT + "/materials").get_json()["data"]["items"][0]
+        assert item["state"] == "indexed" and item["indexed_count"] == item["chunk_count"] == 1
+        assert not item["reason"] and not item["error_code"] and item["task_id"] == task_id
+        assert "chunks" not in item
+        url = ROOT + "/materials/" + row["material_id"]
+        assert client.delete(url).status_code == 200
+        assert invoke(app, "kb_store_stats").data["items"] == 1
+        assert client.get("/api/files/" + row["file_id"]).data == "苹果富含维生素".encode()
+        from core.host import db
+        with app.app_context():
+            assert db.session.execute(db.text("SELECT count(*) FROM plg_ingest_chunk")).scalar() == 0
