@@ -10,6 +10,5 @@ MANIFEST = {
         "models": "models.py:MODELS",
         "tools": "tools.py:TOOLS",
         "settings": "settings.py:SETTINGS",
-        "errors": "errors.py:ERRORS",
     },
 }

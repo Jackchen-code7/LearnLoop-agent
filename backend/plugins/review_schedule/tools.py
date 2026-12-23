@@ -1,6 +1,7 @@
 from core.host import DomainError, Tool, ToolResult, ToolSpec, db, get_logger
 
 from . import schedule
+from . import errors as _errors  # 注册复习组共享错误码
 
 
 def _run(action, **kwargs):
@@ -11,7 +12,7 @@ def _run(action, **kwargs):
     except Exception:
         db.session.rollback()
         get_logger("review.schedule").exception("复习记录操作失败")
-        return ToolResult.failure("REVIEW_DB_FAILED")
+        return ToolResult.failure("REVIEW_DB_FAILED", "复习记录读写失败，请稍后重试")
 
 
 class DueTool(Tool):
@@ -22,7 +23,13 @@ class DueTool(Tool):
     )
 
     def run(self, ctx, **kwargs):
-        return _run(schedule.list_items, **kwargs)
+        result = _run(schedule.list_items, limit=kwargs.get("limit", 200))
+        if not result.ok:
+            return result
+        fields = ("id", "item_id", "due_at", "interval_days", "ease")
+        return ToolResult.success({"items": [
+            {key: row[key] for key in fields} for row in result.data["items"]
+        ]})
 
 
 class MarkTool(Tool):
@@ -35,7 +42,12 @@ class MarkTool(Tool):
     )
 
     def run(self, ctx, **kwargs):
-        return _run(schedule.mark, **kwargs)
+        result = _run(schedule.mark, review_item_id=kwargs.get("review_item_id"),
+                      remembered=kwargs.get("remembered"))
+        if not result.ok:
+            return result
+        fields = ("id", "interval_days", "ease", "due_at")
+        return ToolResult.success({key: result.data[key] for key in fields})
 
 
 class ListTool(Tool):
